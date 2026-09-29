@@ -1,0 +1,130 @@
+# ── SwiftPM ──────────────────────────────────────────────────────────────────
+# Build products and the dependency checkout cache, at any depth (a nested
+# package such as Vendor/tds-nio gets its own when built on its own).
+.build/
+.swiftpm/
+# Package.resolved is committed: this is an app, so pins must be reproducible.
+# It is the ONLY SwiftPM file that stays in the tree — never add
+# `Package.resolved` here, including for the vendored tds-nio path dependency.
+
+# ── Xcode ────────────────────────────────────────────────────────────────────
+# DBKonn.xcodeproj is generated from project.yml and committed, including its
+# shared schemes and the workspace's Package.resolved. Only per-user state and
+# build output are ignored.
+xcuserdata/
+# ...the same state under the two container types, in case a future XcodeGen
+# version names them differently.
+*.xcodeproj/xcuserdata/
+*.xcworkspace/xcuserdata/
+*.xcuserstate
+*.xcscmblueprint
+*.xccheckout
+*.moved-aside
+*.hmap
+*.ipa
+*.perspectivev3
+*.mode1v3
+*.pbxuser
+timeline.xctimeline
+DerivedData/
+# `build/` is the Xcode default SYMROOT. Not anchored: the XcodeGen spec puts
+# intermediates next to the sources, and nested packages can use it too.
+build/
+*.xcresult
+*.profraw
+*.profdata
+
+# ── Release artifacts (Phase 7) ──────────────────────────────────────────────
+# Everything the release workflow produces lands in /dist; nothing under it is
+# ever an input to a build, so the whole tree is disposable.
+/dist/
+*.xcarchive
+*.dmg
+*.pkg
+*.mpkg
+*.app
+*.app.zip
+*.app.tar.gz
+*.dSYM/
+*.dSYM.zip
+appcast.xml.bak
+
+# ── Secrets ──────────────────────────────────────────────────────────────────
+# Sparkle's EdDSA private key and signing material must never be committed;
+# CI reads them from repository secrets.
+*.p12
+*.cer
+*.mobileprovision
+*.provisionprofile
+sparkle_private_key*
+*.key
+# Anything else that authenticates. *.key above already covers the common
+# extensions; these are the names that turn up in practice.
+*.pem
+*.p8
+*.ppk
+*.jks
+*.keystore
+id_rsa
+id_rsa.pub
+id_dsa
+id_dsa.pub
+id_ecdsa
+id_ecdsa.pub
+id_ed25519
+id_ed25519.pub
+# `known_hosts` here means a dev copy of the SSH trust store dragged into the
+# tree. The app's real one is
+# ~/Library/Application Support/DBKonn/known_hosts, outside the repo.
+known_hosts
+# Local env and credential files. `.env.example` is documentation, not a
+# secret, so it stays tracked.
+.env
+.env.*
+!.env.example
+.netrc
+secrets.json
+secrets.yaml
+secrets.yml
+.direnv/
+
+# ── Local databases and test output ──────────────────────────────────────────
+# Integration tests create scratch SQLite files; Docker keeps volumes here.
+*.sqlite
+*.sqlite3
+*.sqlite-journal
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+/.docker-data/
+# A local docker-compose override is machine-specific (ports, bind mounts,
+# volumes). The committed docker-compose.yml holds only throwaway creds.
+/docker-compose.override.yml
+# Scratch and log output. `*.orig`/`*.rej` come from patching the vendored
+# tds-nio; `*.bak` from editing a generated file by hand.
+*.tmp
+*.temp
+*.log
+*.bak
+*.orig
+*.rej
+/coverage/
+
+# ── OS / editors ─────────────────────────────────────────────────────────────
+# Unanchored patterns, so they match at any depth.
+.DS_Store
+.AppleDouble
+.LSOverride
+Icon?
+._*
+.Spotlight-V100
+.Trashes
+.fseventsd
+.idea/
+.vscode/
+*.swp
+*.swo
+*~

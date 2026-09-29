@@ -1,0 +1,550 @@
+import DBKonnCore
+import Foundation
+import Logging
+import NIOCore
+import PostgresNIO
+
+/// Postgres over a single `PostgresConnection`.
+///
+/// Every value is bound as *untyped text* (bytea excepted), so the server
+/// infers each parameter's type from context exactly as it would for a
+/// literal. That keeps `uuid_col > $1`, `ts_col = $1`, and enum comparisons
+/// working for keyset bounds and filter values, where a typed `text` bind would
+/// fail with "operator does not exist".
+public actor PostgresDriver: DatabaseConnection {
+    public nonisolated let engine = DbEngine.postgres
+
+    private let connection: PostgresConnection
+    /// Kept to open the short-lived side connection that cancels a query.
+    private nonisolated let configuration: PostgresConnection.Configuration
+    private nonisolated let backendPID: Int64?
+    private let logger: Logger
+    private let tunnel: SSHTunnel?
+    private var transactionOpen = false
+    private var closed = false
+    private var typeNames: [UInt32: String] = [:]
+
+    /// Connect using `config`, whose password is already filled in.
+    ///
+    /// - Parameter tunnel: an open SSH tunnel to dial through. The driver
+    ///   owns it from here on and closes it in ``close()``.
+    public init(config: ConnectionConfig, tunnel: SSHTunnel? = nil) async throws {
+        var logger = Logger(label: "dbkonn.postgres")
+        logger.logLevel = .warning
+        self.logger = logger
+        self.tunnel = tunnel
+
+        let endpoint = Endpoint(config: config, tunnel: tunnel)
+        let tls: PostgresConnection.Configuration.TLS
+        switch config.resolvedTLS {
+        case .disabled:
+            tls = .disable
+        case .prefer:
+            tls = .prefer(try TLSContextFactory.context(.prefer, identity: nil)!)
+        case let policy:
+            tls = .require(try TLSContextFactory.context(policy, identity: config.resolvedClientIdentity)!)
+        }
+
+        var configuration = PostgresConnection.Configuration(
+            host: endpoint.host, port: endpoint.port,
+            username: config.username ?? "postgres",
+            password: config.password,
+            database: config.database ?? "postgres",
+            tls: tls)
+        configuration.options.connectTimeout = .seconds(15)
+        configuration.options.additionalStartupParameters = [("application_name", "DBKonn")]
+        // Through a tunnel the dialled host is 127.0.0.1; verify the
+        // certificate against the real server name instead.
+        if tunnel != nil { configuration.options.tlsServerName = endpoint.serverName }
+        self.configuration = configuration
+
+        do {
+            connection = try await PostgresConnection.connect(
+                configuration: configuration, id: Self.nextID(), logger: logger)
+        } catch {
+            throw Self.connectError(error)
+        }
+        let pid = try? await connection.query("SELECT pg_backend_pid()::int8", logger: logger)
+            .collect().first?.decode(Int64.self)
+        backendPID = pid
+    }
+
+    private static let idCounter = LockedCounter()
+    private static func nextID() -> Int { idCounter.next() }
+
+    // MARK: - Execution
+
+    public func execute(sql: String, binds: [RowValue]) async throws -> QueryResult {
+        guard !closed else { throw DBKonnError.connection("The Postgres connection is closed") }
+        var bindings = PostgresBindings(capacity: binds.count)
+        for value in binds {
+            switch value {
+            case .null: bindings.appendNull()
+            case .binary(let data): bindings.append(ByteBuffer(bytes: data))
+            default: bindings.append(UntypedText(Self.bindText(value)))
+            }
+        }
+        let query = PostgresQuery(unsafeSQL: sql, binds: bindings)
+
+        let clock = ContinuousClock()
+        let start = clock.now
+        do {
+            return try await withTaskCancellationHandler {
+                try await run(query, returnsRows: StatementClassifier.statementReturnsRows(sql), start: start, clock: clock)
+            } onCancel: {
+                Task { await self.cancelRunningQuery() }
+            }
+        } catch {
+            throw Self.queryError(error)
+        }
+    }
+
+    private func run(
+        _ query: PostgresQuery, returnsRows: Bool, start: ContinuousClock.Instant, clock: ContinuousClock
+    ) async throws -> QueryResult {
+        if returnsRows {
+            // The async sequence carries column metadata even for zero rows.
+            let sequence = try await connection.query(query, logger: logger)
+            var rows: [[RowValue]] = []
+            for try await row in sequence {
+                rows.append(row.map { PostgresValueDecoder.decode($0.bytes, oid: $0.dataType.rawValue) })
+            }
+            let columns = await columnInfo(sequence.columns.map { ($0.name, $0.dataType) })
+            return QueryResult(
+                columns: columns, rows: rows, rowCount: rows.count,
+                executionTimeMs: (clock.now - start).millisecondsUInt64)
+        }
+
+        // The future-based API is the one that exposes the command tag, and
+        // with it the affected-row count.
+        let future: EventLoopFuture<PostgresQueryResult> = connection.query(query, logger: logger)
+        let result = try await future.get()
+        trackTransaction(result.metadata.command)
+        let rows = result.rows.map { row in
+            row.map { PostgresValueDecoder.decode($0.bytes, oid: $0.dataType.rawValue) }
+        }
+        let elapsed = (clock.now - start).millisecondsUInt64
+        if let first = result.rows.first {
+            let columns = await columnInfo(first.map { ($0.columnName, $0.dataType) })
+            return QueryResult(columns: columns, rows: rows, rowCount: rows.count, executionTimeMs: elapsed)
+        }
+        return QueryResult(executionTimeMs: elapsed, affectedRows: UInt64(result.metadata.rows ?? 0))
+    }
+
+    /// A user running `BEGIN` / `COMMIT` in the editor changes the session's
+    /// transaction state too; follow it from the command tag.
+    private func trackTransaction(_ command: String) {
+        switch command.uppercased() {
+        case "BEGIN", "START TRANSACTION": transactionOpen = true
+        case "COMMIT", "ROLLBACK", "END", "ABORT": transactionOpen = false
+        default: break
+        }
+    }
+
+    /// The text form of a bound value, as Postgres would parse a literal.
+    private static func bindText(_ value: RowValue) -> String {
+        switch value {
+        case .bool(let b): b ? "true" : "false"
+        case .float(let f): f.isNaN ? "NaN" : f.isInfinite ? (f < 0 ? "-Infinity" : "Infinity") : "\(f)"
+        default: value.displayText
+        }
+    }
+
+    private func columnInfo(_ columns: [(name: String, type: PostgresDataType)]) async -> [ColumnInfo] {
+        await resolveTypeNames(columns.map(\.type))
+        return columns.map {
+            ColumnInfo(name: $0.name, dataType: typeName($0.type), nullable: true, isPrimaryKey: false)
+        }
+    }
+
+    private func typeName(_ type: PostgresDataType) -> String {
+        if let known = type.knownSQLName { return known.lowercased() }
+        return typeNames[type.rawValue] ?? "oid \(type.rawValue)"
+    }
+
+    /// Look up names for user-defined types (enums, domains, extension types)
+    /// once per connection. Failure is harmless — the name stays an OID —
+    /// and expected inside an aborted transaction.
+    private func resolveTypeNames(_ types: [PostgresDataType]) async {
+        let unknown = Set(types.filter { $0.knownSQLName == nil && typeNames[$0.rawValue] == nil }.map(\.rawValue))
+        guard !unknown.isEmpty, !transactionOpen else { return }
+        let list = "{" + unknown.map(String.init).joined(separator: ",") + "}"
+        var bindings = PostgresBindings()
+        bindings.append(UntypedText(list))
+        let query = PostgresQuery(
+            unsafeSQL: "SELECT oid::int8, format_type(oid, NULL) FROM pg_catalog.pg_type WHERE oid = ANY($1::oid[])",
+            binds: bindings)
+        guard let rows = try? await connection.query(query, logger: logger).collect() else { return }
+        for row in rows {
+            if let (oid, name) = try? row.decode((Int64, String).self) {
+                typeNames[UInt32(truncatingIfNeeded: oid)] = name
+            }
+        }
+    }
+
+    // MARK: - Errors
+
+    /// PSQLError's `description` is deliberately generic, to avoid leaking
+    /// query text into logs. The user needs the server's message, so build it
+    /// from the fields.
+    static func queryError(_ error: any Error) -> DBKonnError {
+        if error is CancellationError { return .query("Query cancelled") }
+        if let error = error as? DBKonnError { return error }
+        guard let psql = error as? PSQLError else { return .driver(String(describing: error)) }
+        if let info = psql.serverInfo {
+            if info[.sqlState] == "57014" { return .query("Query cancelled") }
+            return .query(serverMessage(info))
+        }
+        switch psql.code {
+        case .queryCancelled:
+            return .query("Query cancelled")
+        case .serverClosedConnection, .clientClosedConnection, .connectionError, .uncleanShutdown:
+            return .connection("The connection to the server was lost\(underlying(psql))")
+        default:
+            return .driver("\(psql.code)\(underlying(psql))")
+        }
+    }
+
+    static func connectError(_ error: any Error) -> DBKonnError {
+        guard let psql = error as? PSQLError else {
+            return .connection(String(describing: error))
+        }
+        if let info = psql.serverInfo { return .connection(serverMessage(info)) }
+        switch psql.code {
+        case .sslUnsupported:
+            return .tls("The server does not support TLS, but this connection requires it")
+        case .authMechanismRequiresPassword:
+            return .connection("The server requires a password")
+        case .unsupportedAuthMechanism:
+            return .connection("The server asked for an authentication method DBKonn does not support")
+        default:
+            return .connection("Could not connect\(underlying(psql))")
+        }
+    }
+
+    private static func serverMessage(_ info: PSQLError.ServerInfo) -> String {
+        var message = info[.message] ?? "Server error"
+        if let state = info[.sqlState] { message += " (SQLSTATE \(state))" }
+        if let detail = info[.detail] { message += "\nDETAIL: \(detail)" }
+        if let hint = info[.hint] { message += "\nHINT: \(hint)" }
+        return message
+    }
+
+    private static func underlying(_ error: PSQLError) -> String {
+        error.underlying.map { ": \($0)" } ?? ""
+    }
+
+    // MARK: - Cancellation and lifecycle
+
+    /// Postgres cancels a statement from *another* session. PostgresNIO has no
+    /// public CancelRequest, so open a short-lived connection with the same
+    /// credentials and call `pg_cancel_backend` — any role may cancel its own
+    /// backends.
+    public nonisolated func cancelRunningQuery() async {
+        guard let pid = backendPID else { return }
+        var logger = Logger(label: "dbkonn.postgres.cancel")
+        logger.logLevel = .critical
+        guard let side = try? await PostgresConnection.connect(
+            configuration: configuration, id: Self.nextID(), logger: logger)
+        else { return }
+        _ = try? await side.query("SELECT pg_cancel_backend(\(Int(pid)))", logger: logger).collect()
+        try? await side.close()
+    }
+
+    public func close() async {
+        guard !closed else { return }
+        closed = true
+        if transactionOpen {
+            _ = try? await connection.query("ROLLBACK", logger: logger).collect()
+        }
+        try? await connection.close()
+        await tunnel?.close()
+    }
+
+    // MARK: - Transactions
+
+    public var isInTransaction: Bool { transactionOpen }
+
+    public func beginTransaction() async throws {
+        guard !transactionOpen else { throw DBKonnError.driver("A transaction is already active") }
+        _ = try await execute(sql: "BEGIN")
+        transactionOpen = true
+    }
+
+    public func commitTransaction() async throws {
+        guard transactionOpen else { throw DBKonnError.driver("No active transaction") }
+        _ = try await execute(sql: "COMMIT")
+        transactionOpen = false
+    }
+
+    public func rollbackTransaction() async throws {
+        guard transactionOpen else { throw DBKonnError.driver("No active transaction") }
+        _ = try await execute(sql: "ROLLBACK")
+        transactionOpen = false
+    }
+
+    // MARK: - Metadata
+
+    public func testConnection() async throws {
+        _ = try await execute(sql: "SELECT 1")
+    }
+
+    public func listDatabases() async throws -> [String] {
+        try await execute(
+            sql: "SELECT datname FROM pg_catalog.pg_database WHERE NOT datistemplate ORDER BY datname"
+        ).rows.compactMap { $0.first?.textValue }
+    }
+
+    public func createDatabase(_ name: String) async throws {
+        try AlterBuilder.validateDatabaseName(name)
+        _ = try await execute(sql: "CREATE DATABASE \(SQLQuoting.quoteIdentifier(.postgres, name))")
+    }
+
+    /// From `pg_namespace` rather than `information_schema.schemata`, which
+    /// hides schemas the role has no explicit USAGE grant on.
+    public func listSchemas() async throws -> [SchemaInfo] {
+        try await execute(sql: """
+            SELECT nspname FROM pg_catalog.pg_namespace
+            WHERE nspname NOT IN ('pg_catalog', 'information_schema')
+              AND nspname NOT LIKE 'pg\\_toast%' AND nspname NOT LIKE 'pg\\_temp%'
+            ORDER BY nspname
+            """
+        ).rows.compactMap { $0.first?.textValue.map(SchemaInfo.init(name:)) }
+    }
+
+    /// Tables, views, materialized views, foreign tables, routines, and
+    /// triggers, from the catalogs — `information_schema.tables` filters to
+    /// objects the role has privileges on and omits several of these kinds.
+    public func listTables(schema: String?) async throws -> [TableInfo] {
+        let result = try await execute(
+            sql: """
+                SELECT obj_schema, obj_name, obj_type, row_est FROM (
+                    SELECT n.nspname AS obj_schema, c.relname AS obj_name,
+                           CASE c.relkind
+                             WHEN 'r' THEN 'table' WHEN 'p' THEN 'table' WHEN 'v' THEN 'view'
+                             WHEN 'm' THEN 'materialized view' WHEN 'f' THEN 'foreign table'
+                           END AS obj_type,
+                           CASE WHEN c.reltuples < 0 THEN NULL ELSE c.reltuples::int8 END AS row_est
+                    FROM pg_catalog.pg_class c
+                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = $1 AND c.relkind IN ('r', 'p', 'v', 'm', 'f')
+                    UNION ALL
+                    SELECT n.nspname, p.proname,
+                           CASE p.prokind WHEN 'p' THEN 'procedure' ELSE 'function' END, NULL
+                    FROM pg_catalog.pg_proc p
+                    JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                    WHERE n.nspname = $1 AND p.prokind IN ('f', 'p')
+                    UNION ALL
+                    SELECT n.nspname, t.tgname, 'trigger', NULL
+                    FROM pg_catalog.pg_trigger t
+                    JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = $1 AND NOT t.tgisinternal
+                ) objs
+                ORDER BY obj_type, obj_name
+                """,
+            binds: [.text(schema ?? "public")])
+        return result.rows.map {
+            TableInfo(
+                schema: $0[0].textValue ?? "", name: $0[1].textValue ?? "",
+                tableType: $0[2].textValue ?? "", rowCountEstimate: $0[3].integerValue)
+        }
+    }
+
+    public func objectDDL(schema: String?, name: String, kind: ObjectKind) async throws -> String {
+        let schema = schema ?? "public"
+        switch kind {
+        case .view, .materializedView:
+            let result = try await execute(
+                sql: """
+                    SELECT pg_get_viewdef(c.oid, true), c.relkind::text
+                    FROM pg_catalog.pg_class c
+                    JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                    WHERE n.nspname = $1 AND c.relname = $2 AND c.relkind IN ('v', 'm')
+                    """,
+                binds: [.text(schema), .text(name)])
+            guard let row = result.rows.first, let body = row[0].textValue else {
+                throw DBKonnError.query("No view named \(name)")
+            }
+            let keyword = row[1].textValue == "m" ? "MATERIALIZED VIEW" : "VIEW"
+            return "CREATE \(keyword) \(TableQueryBuilder.qualifiedName(engine: .postgres, schema: schema, table: name)) AS\n\(body)"
+        case .function, .procedure:
+            // Overloads share a name; show the first signature.
+            return try await single(
+                """
+                SELECT pg_get_functiondef(p.oid) FROM pg_catalog.pg_proc p
+                JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace
+                WHERE n.nspname = $1 AND p.proname = $2 ORDER BY p.oid LIMIT 1
+                """, [.text(schema), .text(name)], missing: "No routine named \(name)")
+        case .trigger:
+            return try await single(
+                """
+                SELECT pg_get_triggerdef(t.oid) FROM pg_catalog.pg_trigger t
+                JOIN pg_catalog.pg_class c ON c.oid = t.tgrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                WHERE n.nspname = $1 AND t.tgname = $2 AND NOT t.tgisinternal LIMIT 1
+                """, [.text(schema), .text(name)], missing: "No trigger named \(name)")
+        case .table, .foreignTable:
+            throw DBKonnError.unsupported(
+                "Postgres DDL reconstruction is not supported for '\(kind.rawValue)' objects")
+        }
+    }
+
+    private func single(_ sql: String, _ binds: [RowValue], missing: String) async throws -> String {
+        guard let text = try await execute(sql: sql, binds: binds).rows.first?.first?.textValue else {
+            throw DBKonnError.query(missing)
+        }
+        return text
+    }
+
+    public func describeTable(schema: String?, table: String) async throws -> TableDetails {
+        let binds: [RowValue] = [.text(schema ?? "public"), .text(table)]
+        let columnRows = try await execute(
+            sql: """
+                SELECT c.column_name, c.data_type, c.udt_name, c.is_nullable, c.column_default,
+                       c.character_maximum_length::int8,
+                       EXISTS (
+                         SELECT 1 FROM information_schema.table_constraints tc
+                         JOIN information_schema.key_column_usage kcu
+                           ON tc.constraint_name = kcu.constraint_name
+                          AND tc.table_schema = kcu.table_schema
+                         WHERE tc.constraint_type = 'PRIMARY KEY'
+                           AND kcu.table_schema = c.table_schema
+                           AND kcu.table_name = c.table_name
+                           AND kcu.column_name = c.column_name
+                       )
+                FROM information_schema.columns c
+                WHERE c.table_schema = $1 AND c.table_name = $2
+                ORDER BY c.ordinal_position
+                """,
+            binds: binds
+        ).rows
+
+        let enumRows = try await execute(
+            sql: """
+                SELECT c.column_name, e.enumlabel::text
+                FROM information_schema.columns c
+                JOIN pg_catalog.pg_namespace n ON n.nspname = c.udt_schema
+                JOIN pg_catalog.pg_type t
+                  ON t.typname = c.udt_name AND t.typnamespace = n.oid AND t.typtype = 'e'
+                JOIN pg_catalog.pg_enum e ON e.enumtypid = t.oid
+                WHERE c.table_schema = $1 AND c.table_name = $2
+                ORDER BY c.column_name, e.enumsortorder
+                """,
+            binds: binds
+        ).rows
+        var enumValues: [String: [String]] = [:]
+        for row in enumRows {
+            enumValues[row[0].textValue ?? "", default: []].append(row[1].textValue ?? "")
+        }
+
+        let columns = columnRows.map { row -> ColumnInfo in
+            let name = row[0].textValue ?? ""
+            let labels = enumValues[name]
+            return ColumnInfo(
+                name: name,
+                dataType: labels != nil ? "enum (\(row[2].textValue ?? ""))" : (row[1].textValue ?? ""),
+                nullable: row[3].textValue == "YES",
+                isPrimaryKey: row[6] == .bool(true),
+                defaultValue: row[4].textValue,
+                // Read at full width: the Rust driver read this `integer` as an
+                // i64, so it always failed and came back nil.
+                maxLength: row[5].integerValue,
+                enumValues: labels)
+        }
+
+        let indexRows = try await execute(
+            sql: """
+                SELECT i.relname, array_agg(a.attname::text ORDER BY x.ordinality),
+                       ix.indisunique, ix.indisprimary
+                FROM pg_catalog.pg_class t
+                JOIN pg_catalog.pg_index ix ON t.oid = ix.indrelid
+                JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+                JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS x(attnum, ordinality) ON true
+                JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = x.attnum
+                WHERE n.nspname = $1 AND t.relname = $2
+                GROUP BY i.relname, ix.indisunique, ix.indisprimary
+                ORDER BY i.relname
+                """,
+            binds: binds
+        ).rows
+        let indexes = indexRows.map {
+            IndexInfo(
+                name: $0[0].textValue ?? "", columns: Self.strings($0[1]),
+                isUnique: $0[2] == .bool(true), isPrimary: $0[3] == .bool(true))
+        }
+        return TableDetails(columns: columns, indexes: indexes)
+    }
+
+    /// Every FK where the table is the child *or* the parent, columns in
+    /// positional order.
+    public func listForeignKeys(schema: String?, table: String) async throws -> [ForeignKeyInfo] {
+        let rows = try await execute(
+            sql: """
+                SELECT con.conname::text, cn.nspname::text, cl.relname::text,
+                       (SELECT array_agg(la.attname::text ORDER BY u.ord)
+                          FROM unnest(con.conkey) WITH ORDINALITY u(attnum, ord)
+                          JOIN pg_catalog.pg_attribute la
+                            ON la.attrelid = con.conrelid AND la.attnum = u.attnum),
+                       rn.nspname::text, rl.relname::text,
+                       (SELECT array_agg(ra.attname::text ORDER BY u2.ord)
+                          FROM unnest(con.confkey) WITH ORDINALITY u2(attnum, ord)
+                          JOIN pg_catalog.pg_attribute ra
+                            ON ra.attrelid = con.confrelid AND ra.attnum = u2.attnum)
+                FROM pg_catalog.pg_constraint con
+                JOIN pg_catalog.pg_class cl ON cl.oid = con.conrelid
+                JOIN pg_catalog.pg_namespace cn ON cn.oid = cl.relnamespace
+                JOIN pg_catalog.pg_class rl ON rl.oid = con.confrelid
+                JOIN pg_catalog.pg_namespace rn ON rn.oid = rl.relnamespace
+                WHERE con.contype = 'f'
+                  AND ((cn.nspname = $1 AND cl.relname = $2) OR (rn.nspname = $1 AND rl.relname = $2))
+                ORDER BY con.conname
+                """,
+            binds: [.text(schema ?? "public"), .text(table)]
+        ).rows
+        return rows.map {
+            ForeignKeyInfo(
+                name: $0[0].textValue ?? "", schema: $0[1].textValue ?? "",
+                localTable: $0[2].textValue ?? "", localColumns: Self.strings($0[3]),
+                foreignSchema: $0[4].textValue ?? "", foreignTable: $0[5].textValue ?? "",
+                foreignColumns: Self.strings($0[6]))
+        }
+    }
+
+    private static func strings(_ value: RowValue) -> [String] {
+        guard case .json(.array(let items)) = value else { return [] }
+        return items.compactMap { if case .string(let s) = $0 { s } else { nil } }
+    }
+}
+
+// MARK: - Helpers
+
+/// A value sent as text with no declared type (OID 0), so the server infers
+/// the parameter's type from where it appears.
+struct UntypedText: PostgresDynamicTypeEncodable {
+    let text: String
+    init(_ text: String) { self.text = text }
+
+    var psqlType: PostgresDataType { PostgresDataType(0) }
+    var psqlFormat: PostgresFormat { .text }
+
+    func encode<JSONEncoder: PostgresJSONEncoder>(
+        into byteBuffer: inout ByteBuffer, context: PostgresEncodingContext<JSONEncoder>
+    ) {
+        byteBuffer.writeString(text)
+    }
+}
+
+/// A thread-safe monotonically increasing counter.
+final class LockedCounter: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = 0
+
+    func next() -> Int {
+        lock.lock()
+        defer { lock.unlock() }
+        value += 1
+        return value
+    }
+}

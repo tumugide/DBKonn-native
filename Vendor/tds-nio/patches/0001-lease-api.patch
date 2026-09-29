@@ -1,0 +1,27 @@
+diff --git a/Sources/TDSNIO/Pool/TDSClient.swift b/Sources/TDSNIO/Pool/TDSClient.swift
+index ddfa8bf..eb35651 100644
+--- a/Sources/TDSNIO/Pool/TDSClient.swift
++++ b/Sources/TDSNIO/Pool/TDSClient.swift
+@@ -110,10 +110,11 @@ public final class TDSClient: Sendable, Service {
+     public func withConnection<Result>(
+         _ closure: (TDSConnection) async throws -> Result
+     ) async throws -> Result {
+-        let connection = try await self.leaseConnection()
++        let lease = try await self.leaseConnection()
++        let connection = lease.connection
+         defer {
+             connection.markForResetOnNextRequest()
+-            self.pool.releaseConnection(connection)
++            lease.release()
+         }
+         return try await closure(connection)
+     }
+@@ -131,7 +132,7 @@ public final class TDSClient: Sendable, Service {
+         }
+     }
+ 
+-    private func leaseConnection() async throws -> TDSConnection {
++    private func leaseConnection() async throws -> ConnectionLease<TDSConnection> {
+         if !self.runningBox.withLockedValue({ $0 }) {
+             self.backgroundLogger.warning(
+                 "Trying to lease connection from `TDSClient`, but `TDSClient.run()` hasn't been called yet."

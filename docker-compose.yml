@@ -1,0 +1,39 @@
+# Databases for the opt-in integration tests. Ports are offset from the
+# defaults so they never collide with a locally installed server.
+#
+#   docker compose up -d
+#   source scripts/integration-env.sh
+#   swift test
+#
+# Credentials are throwaway and local-only.
+services:
+  postgres:
+    image: postgres:17
+    environment:
+      POSTGRES_PASSWORD: dbkonn
+      POSTGRES_DB: dbkonn_test
+    ports: ["55432:5432"]
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "postgres"]
+      interval: 2s
+      retries: 30
+
+  mysql:
+    image: mysql:8.4
+    environment:
+      MYSQL_ROOT_PASSWORD: dbkonn
+      MYSQL_DATABASE: dbkonn_test
+    ports: ["53306:3306"]
+    healthcheck:
+      test: ["CMD", "mysqladmin", "ping", "-h", "127.0.0.1", "-pdbkonn"]
+      interval: 2s
+      retries: 60
+
+  mssql:
+    image: mcr.microsoft.com/mssql/server:2022-latest
+    # Microsoft publishes amd64 only; Docker Desktop runs it under Rosetta.
+    platform: linux/amd64
+    environment:
+      ACCEPT_EULA: "Y"
+      MSSQL_SA_PASSWORD: "DBKonn-Test-1"
+    ports: ["51433:1433"]

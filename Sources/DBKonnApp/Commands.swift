@@ -1,0 +1,113 @@
+import DBKonnCore
+import DBKonnUIModel
+import SwiftUI
+
+/// The menu bar. Unlike the Tauri app's menus — whose `menu:*` events nothing
+/// subscribed to — every item here acts directly on the model.
+struct DBKonnCommands: Commands {
+    let model: AppModel
+    let ui: UIState
+
+    private var session: ConnectionSession? { model.activeSession }
+    private var queryTab: QueryTab? {
+        if case .query(let tab)? = session?.activeTab { return tab }
+        return nil
+    }
+    private var tableTab: TableTab? {
+        if case .table(let tab)? = session?.activeTab { return tab }
+        return nil
+    }
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Connection…") { ui.editingConnection = ConnectionConfig(engine: .postgres) }
+                .keyboardShortcut("n")
+            Button("New Query Tab") { session?.newQueryTab() }
+                .keyboardShortcut("t")
+                .disabled(session == nil)
+            Button("Open SQL File…") { if let session { OpenSQLFile.run(session: session, model: model) } }
+                .keyboardShortcut("o")
+                .disabled(session == nil)
+            Divider()
+            Button("Import CSV…") {
+                guard let session else { return }
+                let target = tableTab.flatMap { tab in
+                    tab.isEditable ? TableInfo(schema: tab.schema ?? "", name: tab.name, tableType: tab.kind.rawValue) : nil
+                }
+                ImportCSVAction.run(session: session, into: target, ui: ui, model: model)
+            }
+            .disabled(session == nil)
+            Menu("Export") {
+                ForEach(ExportFormat.allCases) { format in
+                    Button(format.label) {
+                        if let tab = session?.activeTab { ExportAction.export(format, tab: tab, model: model) }
+                    }
+                }
+            }
+            .disabled(!ExportAction.canExport(session?.activeTab))
+            Divider()
+            Button("Close Tab") { if let id = session?.activeTabID { session?.closeTab(id) } }
+                .disabled(session?.activeTabID == nil)
+        }
+
+        CommandMenu("Query") {
+            Button("Run Statement") { queryTab?.runAtCaret() }
+                .keyboardShortcut(.return)
+                .disabled(queryTab == nil || queryTab?.running == true)
+            Button("Run All") { queryTab?.run(.all) }
+                .keyboardShortcut(.return, modifiers: [.command, .shift])
+                .disabled(queryTab == nil || queryTab?.running == true)
+            Button("Stop") { queryTab?.cancel() }
+                .keyboardShortcut(".")
+                .disabled(queryTab?.running != true)
+            Divider()
+            Button("Query History…") { ui.showingHistory = true }
+                .keyboardShortcut("y")
+                .disabled(session == nil)
+        }
+
+        CommandMenu("Database") {
+            Button("Refresh") {
+                Task {
+                    await session?.refreshSchema()
+                    await tableTab?.reload()
+                }
+            }
+            .keyboardShortcut("r")
+            .disabled(session == nil)
+            Button("Filter Rows") { ui.showingFilter.toggle() }
+                .keyboardShortcut("f")
+                .disabled(tableTab == nil)
+            Button("Table Structure…") { ui.showingStructure = true }
+                .keyboardShortcut("i")
+                .disabled(tableTab?.isEditable != true)
+            Divider()
+            Button("Begin Transaction") { Task { await session?.beginTransaction() } }
+                .disabled(session == nil || session?.isInTransaction == true)
+            Button("Commit") { Task { await session?.commit() } }
+                .disabled(session?.isInTransaction != true)
+            Button("Rollback") { Task { await session?.rollback() } }
+                .disabled(session?.isInTransaction != true)
+            Divider()
+            Button("Create Database…") { ui.showingCreateDatabase = true }
+                .disabled(session == nil || session?.engine.supportsCreateDatabase != true)
+            Button("Disconnect") { if let session { Task { await model.disconnect(session) } } }
+                .disabled(session == nil)
+        }
+
+        CommandMenu("Theme") {
+            Picker("Theme", selection: Binding(get: { model.themeID }, set: { model.themeID = $0 })) {
+                ForEach(Theme.all) { Text($0.label).tag($0.id) }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        }
+
+        CommandGroup(after: .windowArrangement) {
+            Button("Next Tab") { session?.selectTab(offset: 1) }
+                .keyboardShortcut("]", modifiers: [.command, .shift])
+            Button("Previous Tab") { session?.selectTab(offset: -1) }
+                .keyboardShortcut("[", modifiers: [.command, .shift])
+        }
+    }
+}

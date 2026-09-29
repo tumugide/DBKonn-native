@@ -1,0 +1,133 @@
+import DBKonnCore
+import Foundation
+import Observation
+
+/// One statement's outcome in the SQL editor's result strip.
+public struct StatementOutcome: Identifiable, Sendable {
+    public nonisolated let id = UUID()
+    public let sql: String
+    public let result: QueryResult?
+    public let error: String?
+
+    public var summary: String {
+        if let error { return "Error: \(error.split(separator: "\n").first ?? "")" }
+        guard let result else { return "" }
+        if !result.columns.isEmpty { return "\(result.rowCount) rows · \(result.executionTimeMs) ms" }
+        return "\(result.affectedRows ?? 0) affected · \(result.executionTimeMs) ms"
+    }
+}
+
+/// A SQL editor tab.
+@MainActor @Observable
+public final class QueryTab: Identifiable {
+    public nonisolated let id = UUID()
+    public var title: String
+    public var sql: String {
+        didSet { validate() }
+    }
+    public private(set) var outcomes: [StatementOutcome] = []
+    public var selectedOutcomeID: UUID?
+    public private(set) var running = false
+    /// The advisory syntax marker. Never blocks running.
+    public private(set) var syntaxError: SQLParseError?
+    /// The editor's selection (UTF-16), kept so menu commands can act on it.
+    public var selection = NSRange(location: 0, length: 0)
+
+    @ObservationIgnored private weak var session: ConnectionSession?
+    @ObservationIgnored private var task: Task<Void, Never>?
+
+    init(session: ConnectionSession, title: String, sql: String) {
+        self.session = session
+        self.title = title
+        self.sql = sql
+        validate()
+    }
+
+    public var engine: DbEngine { session?.engine ?? .sqlite }
+    public var selectedOutcome: StatementOutcome? {
+        outcomes.first { $0.id == selectedOutcomeID } ?? outcomes.last
+    }
+
+    /// The selected result, when it has rows to export.
+    public var exportableResult: QueryResult? {
+        guard let result = selectedOutcome?.result, !result.columns.isEmpty else { return nil }
+        return result
+    }
+
+    private func validate() {
+        if case .failure(let error) = SQLValidator.validateSQL(sql, engine: engine) {
+            syntaxError = error
+        } else {
+            syntaxError = nil
+        }
+    }
+
+    public enum Scope {
+        case all
+        /// The statement under the caret (UTF-16 offset) — ⌘⏎.
+        case statement(at: Int)
+        /// A selected range of the text.
+        case selection(NSRange)
+    }
+
+    /// Run statements one at a time, one result tab each, stopping at the
+    /// first error.
+    public func run(_ scope: Scope) {
+        guard !running, let session else { return }
+        let statements: [String]
+        switch scope {
+        case .all:
+            statements = SQLStatementSplitter.split(sql, dialect: engine).map(\.text)
+        case .statement(let offset):
+            statements = SQLStatementSplitter.statement(containing: offset, in: sql, dialect: engine)
+                .map { [$0.text] }
+                ?? SQLStatementSplitter.split(sql, dialect: engine).map(\.text)
+        case .selection(let range):
+            let text = (sql as NSString).substring(with: range)
+            statements = SQLStatementSplitter.split(text, dialect: engine).map(\.text)
+        }
+        guard !statements.isEmpty else { return }
+
+        let connection = session.connection
+        running = true
+        outcomes = []
+        session.setStatus("Running…")
+        task = Task { [weak self] in
+            for statement in statements {
+                if Task.isCancelled { break }
+                let outcome: StatementOutcome
+                do {
+                    let result = try await connection.execute(sql: statement)
+                    outcome = StatementOutcome(sql: statement, result: result, error: nil)
+                } catch {
+                    outcome = StatementOutcome(sql: statement, result: nil, error: error.userMessage)
+                }
+                guard let self else { return }
+                session.recordHistory(statement)
+                outcomes.append(outcome)
+                selectedOutcomeID = outcome.id
+                if outcome.error != nil { break }
+            }
+            guard let self else { return }
+            running = false
+            let failed = outcomes.contains { $0.error != nil }
+            session.setStatus(failed ? "Query failed" : "Ran \(outcomes.count) statement(s)")
+            await session.syncTransactionState()
+            // DDL may have changed the schema tree.
+            if statements.contains(where: { !StatementClassifier.statementReturnsRows($0) }) {
+                await session.refreshTables()
+            }
+        }
+    }
+
+    /// ⌘⏎: the selection when there is one, else the statement under the caret.
+    public func runAtCaret() {
+        run(selection.length > 0 ? .selection(selection) : .statement(at: selection.location))
+    }
+
+    /// Stop the running statement — the task's cancellation reaches the
+    /// driver, which asks the server to abandon it.
+    public func cancel() {
+        task?.cancel()
+    }
+}

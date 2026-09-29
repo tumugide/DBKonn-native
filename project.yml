@@ -1,0 +1,75 @@
+# XcodeGen spec for the macOS app. Generate the committed project with:
+#
+#     xcodegen generate
+#
+# SwiftPM (`Package.swift`) remains the source of truth for the libraries and
+# tests; this project only wraps `Sources/DBKonnApp` into a signed `.app` and
+# links the package's library products. Requires full Xcode (Phase 7).
+name: DBKonn
+
+options:
+  bundleIdPrefix: com.tumugide
+  deploymentTarget:
+    macOS: "14.0"
+  createIntermediateGroups: true
+  groupSortPosition: top
+
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    # A floor only: release CI stamps the real version from the latest
+    # `v*` git tag, as the Tauri app's release workflow did.
+    MARKETING_VERSION: "0.1.4"
+    CURRENT_PROJECT_VERSION: "1"
+
+packages:
+  DBKonn:
+    path: .
+
+targets:
+  DBKonn:
+    type: application
+    platform: macOS
+    deploymentTarget: "14.0"
+    sources:
+      - path: Sources/DBKonnApp
+    dependencies:
+      - package: DBKonn
+        product: DBKonnCore
+      - package: DBKonn
+        product: DBKonnDrivers
+      - package: DBKonn
+        product: DBKonnUIModel
+    settings:
+      base:
+        # Same identifier as the Tauri app, so updates, Keychain prompts, and
+        # user defaults all carry over.
+        PRODUCT_BUNDLE_IDENTIFIER: com.tumugide.dbkonn
+        PRODUCT_NAME: DBKonn
+        GENERATE_INFOPLIST_FILE: YES
+        INFOPLIST_KEY_CFBundleDisplayName: DBKonn
+        INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
+        INFOPLIST_KEY_NSHumanReadableCopyright: "© Egide Tumukunde"
+        # Developer ID distribution with the hardened runtime. Deliberately
+        # NOT sandboxed: a sandbox would relocate Application Support into a
+        # container and hide the existing
+        # ~/Library/Application Support/DBKonn/connections.json.
+        ENABLE_HARDENED_RUNTIME: YES
+        ENABLE_APP_SANDBOX: NO
+        CODE_SIGN_STYLE: Automatic
+
+schemes:
+  DBKonn:
+    build:
+      targets:
+        DBKonn: all
+    run:
+      config: Debug
+    test:
+      config: Debug
+      targets:
+        - package: DBKonn/DBKonnCoreTests
+        - package: DBKonn/DBKonnUIModelTests
+        - package: DBKonn/DBKonnDriversTests
+    archive:
+      config: Release

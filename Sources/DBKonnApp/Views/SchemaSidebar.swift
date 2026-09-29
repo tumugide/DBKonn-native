@@ -1,0 +1,269 @@
+import DBKonnCore
+import DBKonnUIModel
+import SwiftUI
+
+/// Database and schema pickers plus the object tree for one session.
+struct SchemaSidebar: View {
+    let session: ConnectionSession
+    @Environment(UIState.self) private var ui
+    @Environment(\.theme) private var theme
+    @ViewState private var search = ""
+
+    private struct Group: Identifiable {
+        let kind: ObjectKind
+        let title: String
+        let icon: String
+        var id: ObjectKind { kind }
+    }
+
+    private static let groups: [Group] = [
+        Group(kind: .table, title: "Tables", icon: "tablecells"),
+        Group(kind: .view, title: "Views", icon: "eye"),
+        Group(kind: .materializedView, title: "Materialized Views", icon: "square.stack.3d.up"),
+        Group(kind: .foreignTable, title: "Foreign Tables", icon: "externaldrive.connected.to.line.below"),
+        Group(kind: .function, title: "Functions", icon: "function"),
+        Group(kind: .procedure, title: "Procedures", icon: "gearshape"),
+        Group(kind: .trigger, title: "Triggers", icon: "bolt"),
+    ]
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Rectangle().fill(theme.border).frame(height: 1)
+            if let error = session.schemaError {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(error).foregroundStyle(theme.danger).textSelection(.enabled)
+                    Button("Retry") { Task { await session.refreshSchema() } }
+                        .buttonStyle(.borderless)
+                }
+                .padding(8)
+            }
+            List {
+                ForEach(Self.groups) { group in
+                    let items = filtered(group.kind)
+                    if !items.isEmpty {
+                        Section(group.title) {
+                            ForEach(items, id: \.name) { table in
+                                row(table, icon: group.icon)
+                            }
+                        }
+                    }
+                }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .overlay {
+                if session.loadingSchema && session.tables.isEmpty {
+                    ProgressView()
+                } else if !session.loadingSchema, session.schemaError == nil, !hasVisibleObjects {
+                    Text(emptyMessage)
+                        .foregroundStyle(theme.textMuted)
+                        .multilineTextAlignment(.center)
+                        .padding(16)
+                }
+            }
+        }
+        .background(theme.bgSurface)
+    }
+
+    private var header: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Circle().fill(Color(hexString: session.config.color) ?? theme.accent).frame(width: 8, height: 8)
+                Text(session.config.name.isEmpty ? session.config.displayDescription : session.config.name)
+                    .font(theme.uiFont(12, weight: .semibold)).lineLimit(1)
+                Spacer()
+                Button { Task { await session.refreshSchema() } } label: { Image(systemName: "arrow.clockwise") }
+                    .help("Refresh (⌘R)")
+                Button { session.newQueryTab() } label: { Image(systemName: "square.and.pencil") }
+                    .help("New query (⌘T)")
+            }
+            .buttonStyle(.borderless)
+
+            if session.databases.count > 1 || session.engine == .mysql {
+                Picker("Database", selection: Binding(
+                    get: { session.currentDatabase ?? "" },
+                    set: { name in Task { await session.switchDatabase(name) } }
+                )) {
+                    ForEach(session.databases, id: \.self) { Text($0).tag($0) }
+                    if !session.databases.contains(session.currentDatabase ?? "") {
+                        Text(session.currentDatabase ?? "—").tag(session.currentDatabase ?? "")
+                    }
+                }
+                .labelsHidden()
+            }
+            if session.engine.supportsSchemas, session.schemas.count > 1 {
+                Picker("Schema", selection: Binding(
+                    get: { session.selectedSchema ?? "" },
+                    set: { session.selectedSchema = $0 }
+                )) {
+                    ForEach(session.schemas, id: \.name) { Text($0.name).tag($0.name) }
+                }
+                .labelsHidden()
+            }
+            TextField("Filter objects", text: $search)
+                .textFieldStyle(.roundedBorder)
+        }
+        .padding(8)
+    }
+
+    private var hasVisibleObjects: Bool {
+        Self.groups.contains { !filtered($0.kind).isEmpty }
+    }
+
+    private var emptyMessage: String {
+        if !search.isEmpty { return "Nothing matches “\(search)”" }
+        if let schema = session.selectedSchema, session.engine.supportsSchemas { return "\(schema) has no tables or views yet" }
+        return "No tables or views yet"
+    }
+
+    private func filtered(_ kind: ObjectKind) -> [TableInfo] {
+        session.tables.filter {
+            $0.kind == kind && (search.isEmpty || $0.name.localizedCaseInsensitiveContains(search))
+        }
+    }
+
+    private func row(_ table: TableInfo, icon: String) -> some View {
+        let isOpen: Bool = {
+            if case .table(let tab)? = session.activeTab { return tab.name == table.name }
+            return false
+        }()
+        return HStack(spacing: 6) {
+            Image(systemName: icon).foregroundStyle(theme.textMuted).frame(width: 14)
+            Text(table.name).lineLimit(1)
+            Spacer()
+            if let estimate = table.rowCountEstimate, estimate > 0 {
+                Text(estimate.formatted(.number.notation(.compactName)))
+                    .foregroundStyle(theme.textMuted).font(theme.uiFont(10))
+            }
+        }
+        .padding(.vertical, 1)
+        .contentShape(Rectangle())
+        .listRowBackground(isOpen ? theme.selection : Color.clear)
+        .onTapGesture { open(table) }
+        .contextMenu {
+            if table.kind?.isBrowsable == true {
+                Button("Open") { session.openTable(table) }
+            }
+            if table.kind != .table || session.engine == .sqlite {
+                Button("Show Definition") { showDDL(table) }
+            }
+            if table.kind == .table {
+                Button("Structure…") {
+                    session.openTable(table)
+                    ui.showingStructure = true
+                }
+            }
+            Divider()
+            Button("New Query on \(table.name)") {
+                let name = TableQueryBuilder.qualifiedName(
+                    engine: session.engine, schema: session.schemaArgument, table: table.name)
+                let limit = session.engine == .mssql ? "SELECT TOP 100 * FROM \(name)" : "SELECT * FROM \(name) LIMIT 100"
+                session.newQueryTab(sql: limit)
+            }
+            Button("Copy Name") {
+                NSPasteboard.general.clearContents()
+                NSPasteboard.general.setString(table.name, forType: .string)
+            }
+        }
+    }
+
+    private func open(_ table: TableInfo) {
+        if table.kind?.isBrowsable == true {
+            session.openTable(table)
+        } else {
+            showDDL(table)
+        }
+    }
+
+    private func showDDL(_ table: TableInfo) {
+        Task {
+            do {
+                ui.ddl = (table.name, try await session.ddl(for: table))
+            } catch {
+                ui.ddl = (table.name, "-- \(error.userMessage)")
+            }
+        }
+    }
+}
+
+/// The tab strip and the active tab's content.
+struct WorkspaceView: View {
+    let session: ConnectionSession
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        VStack(spacing: 0) {
+            TabStrip(session: session)
+            Rectangle().fill(theme.border).frame(height: 1)
+            Group {
+                switch session.activeTab {
+                case .table(let tab)?:
+                    TableTabView(tab: tab, session: session).id(tab.id)
+                case .query(let tab)?:
+                    QueryTabView(tab: tab, session: session).id(tab.id)
+                case nil:
+                    VStack(spacing: 10) {
+                        Text("Open a table from the sidebar, or start a query.")
+                            .foregroundStyle(theme.textSecondary)
+                        Button("New Query (⌘T)") { session.newQueryTab() }
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .background(theme.bgBase)
+        }
+    }
+}
+
+struct TabStrip: View {
+    let session: ConnectionSession
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: 0) {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 1) {
+                    ForEach(session.tabs) { tab in
+                        tabButton(tab)
+                    }
+                }
+            }
+            Button { session.newQueryTab() } label: {
+                Image(systemName: "plus").frame(width: 28, height: 28)
+            }
+            .buttonStyle(.borderless)
+            .help("New query tab (⌘T)")
+        }
+        .frame(height: 30)
+        .background(theme.bgSurface)
+    }
+
+    private func tabButton(_ tab: WorkspaceTab) -> some View {
+        let active = tab.id == session.activeTabID
+        let icon: String = if case .query = tab { "terminal" } else { "tablecells" }
+        return HStack(spacing: 6) {
+            Image(systemName: icon).font(.system(size: 10)).foregroundStyle(theme.textMuted)
+            Text(tab.title).lineLimit(1)
+            Button { session.closeTab(tab.id) } label: {
+                Image(systemName: "xmark").font(.system(size: 9, weight: .bold))
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(theme.textMuted)
+        }
+        .padding(.horizontal, 10)
+        .frame(height: 30)
+        .background(active ? theme.bgBase : theme.bgSurface)
+        .overlay(alignment: .top) {
+            if active { Rectangle().fill(theme.accent).frame(height: 2) }
+        }
+        .contentShape(Rectangle())
+        .onTapGesture { session.activeTabID = tab.id }
+        .contextMenu {
+            Button("Close") { session.closeTab(tab.id) }
+            Button("Close Others") {
+                for other in session.tabs where other.id != tab.id { session.closeTab(other.id) }
+            }
+        }
+    }
+}
