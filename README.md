@@ -13,6 +13,25 @@ JavaScript, no C database libraries.
 > workspace restore) is awaiting manual testing. See [`PLAN.md`](PLAN.md) for
 > the roadmap and progress log.
 
+## Install
+
+Download `DBKonn.dmg` from the
+[latest release](https://github.com/tumugide/DBKonn-native/releases/latest)
+and drag DBKonn to Applications. It replaces the Tauri DBKonn and keeps its
+connections.
+
+Releases are ad-hoc signed, not notarized, so macOS blocks the first launch.
+Clear the quarantine flag once:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/DBKonn.app
+```
+
+After that, DBKonn updates itself. **DBKonn ▸ Check for Updates…** checks on
+demand, and from the second launch Sparkle asks whether to check
+automatically. Every update and the update feed are EdDSA-signed, and the app
+refuses any that are not.
+
 ## Requirements
 
 - macOS 14+
@@ -43,7 +62,9 @@ does not find on its own. Under Xcode that workaround switches itself off.
 | `Sources/DBKonnApp` | SwiftUI/AppKit macOS shell. |
 | `Tests/` | Swift Testing suites. Each Rust port names its original test. |
 | `Vendor/tds-nio` | Patched copy of the SQL Server driver — see its [`VENDORED.md`](Vendor/tds-nio/VENDORED.md). |
-| `project.yml` | XcodeGen spec for the signed `.app` (needs Xcode). |
+| `project.yml` | XcodeGen spec for the signed `.app` (needs Xcode). Adds Sparkle, which only the Xcode build links. |
+| `App/` | Bundle-only files: the icon and the Sparkle keys of `Info.plist`. |
+| `scripts/release.sh` | Builds, signs, and packages a release. |
 
 ## Compatibility with the Rust app
 
@@ -74,3 +95,46 @@ subqueries, and unterminated literals. What remains must parse as exactly one
 boolean expression. Identifiers and literals that cannot be bound go through
 `SQLQuoting`, and DDL names through the restrictive charset guards in
 `AlterBuilder`.
+
+## Releasing
+
+Every push to `main` publishes a release
+(`.github/workflows/release.yml`). The version is the latest `v*` tag with
+the patch number bumped, or `MARKETING_VERSION` in `project.yml` when there is
+no tag yet. The workflow runs `swift test`, then `scripts/release.sh`, and
+attaches three files to a GitHub release:
+
+| File | Use |
+|---|---|
+| `DBKonn.dmg` | First installs |
+| `DBKonn-<version>.zip` | The archive Sparkle downloads |
+| `appcast.xml` | Sparkle's feed. The app reads it from `releases/latest/download/appcast.xml` |
+
+To build the same files locally, with Xcode installed, run
+`scripts/release.sh 0.2.0`. They land in `dist/`.
+
+### Signing keys
+
+Sparkle's EdDSA key pair is in the login keychain under account `dbkonn`. Its
+public half is `SPARKLE_PUBLIC_KEY` in `project.yml`. CI needs the private
+half as the `SPARKLE_PRIVATE_KEY` repository secret:
+
+```sh
+BIN=.build/xcode-packages/artifacts/sparkle/Sparkle/bin   # after one release.sh run
+$BIN/generate_keys --account dbkonn -x "$TMPDIR/dbkonn.key"
+gh secret set SPARKLE_PRIVATE_KEY --repo tumugide/DBKonn-native < "$TMPDIR/dbkonn.key"
+rm "$TMPDIR/dbkonn.key"
+```
+
+**Losing this key means installed copies can never update again.** Keep a
+backup of it somewhere safe, outside the repo.
+
+Developer ID signing and notarization are off. To turn them on, add these
+repository secrets. The workflow then signs with the hardened runtime,
+notarizes, and staples:
+
+| Secret | Value |
+|---|---|
+| `DEVELOPER_ID_P12` | The Developer ID Application certificate and key, exported as `.p12`, base64-encoded |
+| `DEVELOPER_ID_P12_PASSWORD` | That export's password |
+| `NOTARY_APPLE_ID`, `NOTARY_TEAM_ID`, `NOTARY_PASSWORD` | Apple ID, team ID, and an app-specific password for `notarytool` |

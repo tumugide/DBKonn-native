@@ -8,8 +8,10 @@
 
 /* Begin PBXBuildFile section */
 		00F37321823AE0E59474F84D /* TableTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = C9C2B4FD6CE9B2F75DC96959 /* TableTabView.swift */; };
+		09C65A4F389CC1F67EC9ED29 /* AppIcon.icns in Resources */ = {isa = PBXBuildFile; fileRef = 9E03EB956015153CC45CED5B /* AppIcon.icns */; };
 		0A694797E46AFE491AB1491A /* DBKonnDrivers in Frameworks */ = {isa = PBXBuildFile; productRef = F898B642FBAD1D8349A4BE19 /* DBKonnDrivers */; };
 		0B23E92B8A93DA2BD06E7C21 /* ViewState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2F26F60E69B050787D141D0 /* ViewState.swift */; };
+		15291C6375AA0DCE2D246A7E /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = F04A3232A1B4798C0413E3CD /* Sparkle */; };
 		1CAC2D1F764F7ECC50D3B93C /* DBKonnApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82B8D01CBCBF7D4D2CA374C7 /* DBKonnApp.swift */; };
 		3BDF7C8B180776CEA8D22D0E /* SQLEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1272B8638F6958D756651187 /* SQLEditor.swift */; };
 		42338755D712D112978226C0 /* MainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D739BE77FF46ACB34DBA96F8 /* MainView.swift */; };
@@ -19,6 +21,7 @@
 		5DB8C3652F4B3D8409CE25E9 /* Sheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAC84A0EC1748D68D995CC38 /* Sheets.swift */; };
 		65EBE41223EA7FB108B2D643 /* QueryTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1933C4C8299ACD7BD220AF03 /* QueryTabView.swift */; };
 		73CA212493F24BC87F745F8F /* ConnectionEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27FB9CF626BD3243EBAAB720 /* ConnectionEditor.swift */; };
+		C6146C6F9FF54C9618A2D88C /* Updater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62E6E2DCBD92C919F92F7EBF /* Updater.swift */; };
 		D03F7C1393A58DBE68DC7945 /* DBKonnCore in Frameworks */ = {isa = PBXBuildFile; productRef = 4E43E319E289DF14A816A57F /* DBKonnCore */; };
 		D8BD07F1168CF803B4D7B50D /* Commands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E55C21B23C84B401B28976B /* Commands.swift */; };
 		E205ABDBB0AF2145E26FA0C6 /* DataGrid.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3280BC62F4BFA690B1D34CC5 /* DataGrid.swift */; };
@@ -37,7 +40,9 @@
 		3280BC62F4BFA690B1D34CC5 /* DataGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataGrid.swift; sourceTree = "<group>"; };
 		3E6BCF0C5221E0FD1A1AB30B /* DBKonn-native */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "DBKonn-native"; path = .; sourceTree = SOURCE_ROOT; };
 		5E9809B0708D47D05FDF7E27 /* DBKonn.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DBKonn.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		62E6E2DCBD92C919F92F7EBF /* Updater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Updater.swift; sourceTree = "<group>"; };
 		82B8D01CBCBF7D4D2CA374C7 /* DBKonnApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DBKonnApp.swift; sourceTree = "<group>"; };
+		9E03EB956015153CC45CED5B /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
 		BAC84A0EC1748D68D995CC38 /* Sheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sheets.swift; sourceTree = "<group>"; };
 		C3B0836DC0BB034D11FDA547 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		C9C2B4FD6CE9B2F75DC96959 /* TableTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableTabView.swift; sourceTree = "<group>"; };
@@ -53,6 +58,7 @@
 				D03F7C1393A58DBE68DC7945 /* DBKonnCore in Frameworks */,
 				0A694797E46AFE491AB1491A /* DBKonnDrivers in Frameworks */,
 				50BE51C3506E8FE9667DC306 /* DBKonnUIModel in Frameworks */,
+				15291C6375AA0DCE2D246A7E /* Sparkle in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -80,6 +86,14 @@
 			path = Views;
 			sourceTree = "<group>";
 		};
+		48126BE412D283187333E919 /* App */ = {
+			isa = PBXGroup;
+			children = (
+				9E03EB956015153CC45CED5B /* AppIcon.icns */,
+			);
+			path = App;
+			sourceTree = "<group>";
+		};
 		576C949CF43CC551BDD0B024 /* Packages */ = {
 			isa = PBXGroup;
 			children = (
@@ -91,6 +105,7 @@
 		6A233CC3A1B7E6026E229252 = {
 			isa = PBXGroup;
 			children = (
+				48126BE412D283187333E919 /* App */,
 				576C949CF43CC551BDD0B024 /* Packages */,
 				D79697F2A76361C63B0A8AA3 /* Sources */,
 				B65FA84BECE544B99C1A4665 /* Products */,
@@ -139,6 +154,7 @@
 				227FB41FCCB36D9F62682AFF /* Views */,
 				2E55C21B23C84B401B28976B /* Commands.swift */,
 				82B8D01CBCBF7D4D2CA374C7 /* DBKonnApp.swift */,
+				62E6E2DCBD92C919F92F7EBF /* Updater.swift */,
 			);
 			path = DBKonnApp;
 			sourceTree = "<group>";
@@ -161,6 +177,7 @@
 			buildConfigurationList = 50EB9FA527E4E3191A4FBF4C /* Build configuration list for PBXNativeTarget "DBKonn" */;
 			buildPhases = (
 				CB6ED9E92701DAE894BF04CF /* Sources */,
+				531AB9E752F2CB90FF3FA1C2 /* Resources */,
 				166C1CCDAC35ECC82D910944 /* Frameworks */,
 			);
 			buildRules = (
@@ -172,6 +189,7 @@
 				4E43E319E289DF14A816A57F /* DBKonnCore */,
 				F898B642FBAD1D8349A4BE19 /* DBKonnDrivers */,
 				1ECDC34614E9AC02E0016F7F /* DBKonnUIModel */,
+				F04A3232A1B4798C0413E3CD /* Sparkle */,
 			);
 			productName = DBKonn;
 			productReference = 5E9809B0708D47D05FDF7E27 /* DBKonn.app */;
@@ -201,6 +219,7 @@
 			mainGroup = 6A233CC3A1B7E6026E229252;
 			minimizedProjectReferenceProxies = 1;
 			packageReferences = (
+				6C348D6720FFB7CB294CDADF /* XCRemoteSwiftPackageReference "Sparkle" */,
 				CF4E0E88FB9380F1ED3AA703 /* XCLocalSwiftPackageReference "." */,
 			);
 			preferredProjectObjectVersion = 77;
@@ -212,6 +231,17 @@
 			);
 		};
 /* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		531AB9E752F2CB90FF3FA1C2 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				09C65A4F389CC1F67EC9ED29 /* AppIcon.icns in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
 		CB6ED9E92701DAE894BF04CF /* Sources */ = {
@@ -231,6 +261,7 @@
 				5DB8C3652F4B3D8409CE25E9 /* Sheets.swift in Sources */,
 				00F37321823AE0E59474F84D /* TableTabView.swift in Sources */,
 				EE9580F81939A3019CD599E5 /* Theme.swift in Sources */,
+				C6146C6F9FF54C9618A2D88C /* Updater.swift in Sources */,
 				0B23E92B8A93DA2BD06E7C21 /* ViewState.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -244,9 +275,11 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
+				DBKONN_RELEASES_REPO = "tumugide/DBKonn-native";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = DBKonn;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "© Egide Tumukunde";
@@ -258,6 +291,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.tumugide.dbkonn;
 				PRODUCT_NAME = DBKonn;
 				SDKROOT = macosx;
+				SPARKLE_PUBLIC_KEY = "6Tcqj4HICAqG8rKNuoDyj2pl7ErpiP4WWfs2pMeqmAQ=";
 			};
 			name = Release;
 		};
@@ -267,9 +301,11 @@
 				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
 				CODE_SIGN_STYLE = Automatic;
 				COMBINE_HIDPI_IMAGES = YES;
+				DBKONN_RELEASES_REPO = "tumugide/DBKonn-native";
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
 				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = App/Info.plist;
 				INFOPLIST_KEY_CFBundleDisplayName = DBKonn;
 				INFOPLIST_KEY_LSApplicationCategoryType = "public.app-category.developer-tools";
 				INFOPLIST_KEY_NSHumanReadableCopyright = "© Egide Tumukunde";
@@ -281,6 +317,7 @@
 				PRODUCT_BUNDLE_IDENTIFIER = com.tumugide.dbkonn;
 				PRODUCT_NAME = DBKonn;
 				SDKROOT = macosx;
+				SPARKLE_PUBLIC_KEY = "6Tcqj4HICAqG8rKNuoDyj2pl7ErpiP4WWfs2pMeqmAQ=";
 			};
 			name = Debug;
 		};
@@ -318,7 +355,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 0.2.0;
 				DEBUG_INFORMATION_FORMAT = dwarf;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
 				ENABLE_TESTABILITY = YES;
@@ -337,7 +374,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 0.1.4;
+				MARKETING_VERSION = 0.2.0;
 				MTL_ENABLE_DEBUG_INFO = INCLUDE_SOURCE;
 				MTL_FAST_MATH = YES;
 				ONLY_ACTIVE_ARCH = YES;
@@ -383,7 +420,7 @@
 				CLANG_WARN_UNREACHABLE_CODE = YES;
 				CLANG_WARN__DUPLICATE_METHOD_MATCH = YES;
 				COPY_PHASE_STRIP = NO;
-				CURRENT_PROJECT_VERSION = 1;
+				CURRENT_PROJECT_VERSION = 0.2.0;
 				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
 				ENABLE_NS_ASSERTIONS = NO;
 				ENABLE_STRICT_OBJC_MSGSEND = YES;
@@ -396,7 +433,7 @@
 				GCC_WARN_UNUSED_FUNCTION = YES;
 				GCC_WARN_UNUSED_VARIABLE = YES;
 				MACOSX_DEPLOYMENT_TARGET = 14.0;
-				MARKETING_VERSION = 0.1.4;
+				MARKETING_VERSION = 0.2.0;
 				MTL_ENABLE_DEBUG_INFO = NO;
 				MTL_FAST_MATH = YES;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -437,6 +474,17 @@
 		};
 /* End XCLocalSwiftPackageReference section */
 
+/* Begin XCRemoteSwiftPackageReference section */
+		6C348D6720FFB7CB294CDADF /* XCRemoteSwiftPackageReference "Sparkle" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/sparkle-project/Sparkle";
+			requirement = {
+				kind = exactVersion;
+				version = 2.10.0;
+			};
+		};
+/* End XCRemoteSwiftPackageReference section */
+
 /* Begin XCSwiftPackageProductDependency section */
 		1ECDC34614E9AC02E0016F7F /* DBKonnUIModel */ = {
 			isa = XCSwiftPackageProductDependency;
@@ -445,6 +493,11 @@
 		4E43E319E289DF14A816A57F /* DBKonnCore */ = {
 			isa = XCSwiftPackageProductDependency;
 			productName = DBKonnCore;
+		};
+		F04A3232A1B4798C0413E3CD /* Sparkle */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = 6C348D6720FFB7CB294CDADF /* XCRemoteSwiftPackageReference "Sparkle" */;
+			productName = Sparkle;
 		};
 		F898B642FBAD1D8349A4BE19 /* DBKonnDrivers */ = {
 			isa = XCSwiftPackageProductDependency;

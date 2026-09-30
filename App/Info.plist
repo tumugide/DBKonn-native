@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<!--
+    Keys Xcode cannot generate. Everything else in the bundle's Info.plist
+    comes from the INFOPLIST_KEY_* settings in project.yml; Xcode merges the two.
+-->
+<plist version="1.0">
+<dict>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<!-- Sparkle. The appcast is an asset of the latest GitHub release, like the
+	     Tauri app's latest.json, so publishing never commits back to main. -->
+	<key>SUFeedURL</key>
+	<string>https://github.com/$(DBKONN_RELEASES_REPO)/releases/latest/download/appcast.xml</string>
+	<key>SUPublicEDKey</key>
+	<string>$(SPARKLE_PUBLIC_KEY)</string>
+	<!-- Every release signs both the archive and the appcast with that key
+	     (scripts/release.sh), so refuse anything unsigned: a tampered feed, or
+	     an archive, is rejected before it is extracted. -->
+	<key>SURequireSignedFeed</key>
+	<true/>
+	<key>SUVerifyUpdateBeforeExtraction</key>
+	<true/>
+</dict>
+</plist>

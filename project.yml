@@ -3,8 +3,9 @@
 #     xcodegen generate
 #
 # SwiftPM (`Package.swift`) remains the source of truth for the libraries and
-# tests; this project only wraps `Sources/DBKonnApp` into a signed `.app` and
-# links the package's library products. Requires full Xcode (Phase 7).
+# tests; this project only wraps `Sources/DBKonnApp` into a signed `.app`,
+# links the package's library products, and adds Sparkle. `scripts/release.sh`
+# builds the distributable from it.
 name: DBKonn
 
 options:
@@ -17,14 +18,24 @@ options:
 settings:
   base:
     SWIFT_VERSION: "6.0"
-    # A floor only: release CI stamps the real version from the latest
-    # `v*` git tag, as the Tauri app's release workflow did.
-    MARKETING_VERSION: "0.1.4"
-    CURRENT_PROJECT_VERSION: "1"
+    # A floor only: releases are versioned from the latest `v*` git tag, and
+    # `scripts/release.sh` passes the real version to xcodebuild. The first
+    # release, with no tag yet, is this version itself — 0.2.0 follows the
+    # Tauri app's 0.1.x, which this app replaces in place.
+    MARKETING_VERSION: "0.2.0"
+    CURRENT_PROJECT_VERSION: "0.2.0"
 
 packages:
   DBKonn:
     path: .
+  # Only the Xcode-built app links Sparkle. `swift run` produces a bare
+  # executable with no bundle to update, so the SwiftPM target leaves it out
+  # and the updater code compiles away behind `canImport(Sparkle)`. Pinned
+  # exactly: Xcode records no Package.resolved for this project (the root
+  # one belongs to SwiftPM), so a range would float between builds.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: "2.10.0"
 
 targets:
   DBKonn:
@@ -33,6 +44,8 @@ targets:
     deploymentTarget: "14.0"
     sources:
       - path: Sources/DBKonnApp
+      - path: App/AppIcon.icns
+        buildPhase: resources
     dependencies:
       - package: DBKonn
         product: DBKonnCore
@@ -40,6 +53,8 @@ targets:
         product: DBKonnDrivers
       - package: DBKonn
         product: DBKonnUIModel
+      - package: Sparkle
+        product: Sparkle
     settings:
       base:
         # Same identifier as the Tauri app, so updates, Keychain prompts, and
@@ -47,9 +62,17 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.tumugide.dbkonn
         PRODUCT_NAME: DBKonn
         GENERATE_INFOPLIST_FILE: YES
+        # Merged with the generated keys: the icon and Sparkle's feed and key.
+        INFOPLIST_FILE: App/Info.plist
         INFOPLIST_KEY_CFBundleDisplayName: DBKonn
         INFOPLIST_KEY_LSApplicationCategoryType: public.app-category.developer-tools
         INFOPLIST_KEY_NSHumanReadableCopyright: "© Egide Tumukunde"
+        # Where releases, and so the Sparkle appcast, are published.
+        # `scripts/release.sh` reads this same value for the download URLs.
+        DBKONN_RELEASES_REPO: tumugide/DBKonn-native
+        # Sparkle EdDSA public key. The private half is in the login keychain
+        # under account `dbkonn` and in the SPARKLE_PRIVATE_KEY repo secret.
+        SPARKLE_PUBLIC_KEY: 6Tcqj4HICAqG8rKNuoDyj2pl7ErpiP4WWfs2pMeqmAQ=
         # Developer ID distribution with the hardened runtime. Deliberately
         # NOT sandboxed: a sandbox would relocate Application Support into a
         # container and hide the existing

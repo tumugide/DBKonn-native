@@ -7,9 +7,9 @@
 
 |                  |                                                   |
 | ---------------- | ------------------------------------------------- |
-| **Status**       | Phases 1–6 built; awaiting manual UI testing      |
+| **Status**       | Phases 1–7 built; awaiting manual UI testing      |
 | **Started**      | 2026-09-29                                        |
-| **Last updated** | 2026-09-29                                        |
+| **Last updated** | 2026-09-30                                        |
 | **Predecessor**  | [`DBKonn`](../DBKonn) — Rust + Tauri + TypeScript |
 | **Toolchain**    | Swift 6.4, Command Line Tools, macOS SDK 27.0     |
 
@@ -44,7 +44,7 @@ which is dropped.
 | SQL editor            | `NSTextView` + own tokenizer (replaces CodeMirror 6)                                          |
 | Write-statement guard | **Real Swift SQL parser** (replaces Rust `sqlparser`)                                         |
 | XLSX export           | ~~`TheAcharya/XLKit`~~ own `XLSXWriter` + `ZIPFoundation` (Phase 6, see Risk 4)               |
-| Distribution          | Sparkle + GitHub releases + signed `.dmg`                                                     |
+| Distribution          | Sparkle + GitHub releases (`tumugide/DBKonn-native`) + **ad-hoc** signed `.dmg`               |
 | `dbctl` CLI           | Dropped                                                                                       |
 | Existing user data    | Reused: `~/Library/Application Support/DBKonn/connections.json` + Keychain service `"DBKonn"` |
 
@@ -326,10 +326,17 @@ An `actor ConnectionRegistry` replaces the Rust
   - [x] `DBKonnUIModelTests` (export, XLSX, CSV, workspace) — compiled, not run
   - [ ] Manual testing
 
-- [ ] **Phase 7 — Distribution**
-  - [ ] Sparkle integration, EdDSA keypair + appcast
-  - [ ] GitHub Actions release, signed `.dmg`
-  - [ ] README
+- [ ] **Phase 7 — Distribution** _(built 2026-09-30; first CI release not yet run)_
+  - [x] Sparkle 2.10 in the Xcode app only, "Check for Updates…" menu item,
+        EdDSA key pair (keychain account `dbkonn`), signed archive **and**
+        signed feed required
+  - [x] `scripts/release.sh`: universal build, ad-hoc signing (Developer ID
+        + notarization when configured), `.dmg`, Sparkle zip, appcast
+  - [x] GitHub Actions release on every push to `main`, gated on
+        `swift test`
+  - [x] README: install, updates, releasing, keys
+  - [ ] `SPARKLE_PRIVATE_KEY` secret set; repo made public (see log)
+  - [ ] First release published and an update installed through Sparkle
 
 ---
 
@@ -632,3 +639,68 @@ were wrong:
   and the workspace file. `swift build --build-tests` is clean.
 - **Regenerate the Xcode project** (`xcodegen generate`). Phase 6 added
   `Sheets/ImportExport.swift` and a test target to `project.yml`.
+
+### 2026-09-30 — Phase 7: distribution
+
+- **Decisions (user).** Releases publish from `tumugide/DBKonn-native`, a
+  separate repo, so Tauri installs are not moved over automatically. Builds
+  are **ad-hoc signed**, as the Tauri app was. Developer ID signing and
+  notarization are wired in but switched off until their secrets exist.
+- **Sparkle 2.10.0**, pinned exactly. Xcode writes no `Package.resolved`
+  for this project, so a version range would float between builds.
+  - Only the Xcode app target links Sparkle. `Updater.swift` sits behind
+    `canImport(Sparkle)`, so `swift build` and `swift run` are unchanged.
+  - **DBKonn ▸ Check for Updates…** is greyed out while a check is running.
+    The Tauri app only checked from its menu. Sparkle also asks on the
+    second launch whether to check automatically.
+  - `App/Info.plist` carries the keys Xcode cannot generate: the icon (the
+    Tauri app's `icon.icns`), `SUFeedURL`, and `SUPublicEDKey`. The last two
+    are filled from `DBKONN_RELEASES_REPO` and `SPARKLE_PUBLIC_KEY` in
+    `project.yml`, which `release.sh` also reads.
+  - `SURequireSignedFeed` and `SUVerifyUpdateBeforeExtraction` are on. An
+    unsigned or tampered feed or archive is refused before it is extracted.
+  - The EdDSA key pair is in the login keychain, account `dbkonn`.
+- **The appcast is a release asset**, the same approach as the Tauri app's
+  `latest.json`. `releases/latest/download/appcast.xml` always resolves to
+  the newest release, and nothing is committed back to `main`.
+- **`scripts/release.sh <version>`** does the whole release, locally or in CI:
+  1. Regenerates the Xcode project.
+  2. Archives a universal build with signing off.
+  3. Signs Sparkle's helpers, then the framework, then the app, inside out.
+     It does not use `--deep`, which strips `Downloader.xpc`'s
+     entitlements.
+  4. Builds `DBKonn.dmg` with an Applications link.
+  5. Builds `DBKonn-<v>.zip` and the signed appcast.
+  6. Checks the archive signature against the built app's `SUPublicEDKey`
+     with CryptoKit (`verify-update-signature.swift`). A mismatched
+     `SPARKLE_PRIVATE_KEY` would otherwise ship an update that no installed
+     copy accepts.
+- **`.github/workflows/release.yml`** runs on every push to `main`, like the
+  Tauri workflow, and can also be started by hand. It computes the next
+  patch version from `v*` tags. The first release is `MARKETING_VERSION`
+  itself, now **0.2.0**, which follows the Tauri app's 0.1.x. It then runs
+  `swift test` on `macos-26` with the latest stable Xcode, runs
+  `release.sh`, and creates the GitHub release with its commit list as
+  notes, which also go into the appcast.
+- **Verified locally:** all 162 unit tests pass. `release.sh 0.2.0` produced
+  a universal, ad-hoc-signed app that passes `codesign --verify --strict`,
+  with every Info.plist key expanded. The archive and appcast signatures
+  were checked against the app's key, and the built app launches.
+- **Not yet verified:**
+  - The workflow has never run. CI's Xcode 26.x ships an older Swift than
+    the local 6.4, which could expose compile differences.
+  - No update has been installed end to end through Sparkle with ad-hoc
+    signing.
+- **Blockers before the first release:**
+  1. `tumugide/DBKonn-native` is **private**. Sparkle and the README's
+     download link cannot fetch a private repo's release assets, so the
+     repo must be public or releases must move to a public repo; the latter
+     means changing `DBKONN_RELEASES_REPO`.
+  2. The `SPARKLE_PRIVATE_KEY` secret must be set (README ▸ Signing keys).
+  3. This clone has no `origin` remote, and the GitHub repo has one extra
+     commit, `c231742`, which adds `PLAN.md` to `.gitignore`. Nothing here
+     has been pushed.
+- **Known cost of ad-hoc signing:** each update has a new code hash. macOS
+  may therefore ask again for Keychain access to saved passwords after every
+  update. The Tauri app had the same behaviour. Developer ID signing fixes
+  it.

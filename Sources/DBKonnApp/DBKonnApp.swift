@@ -9,6 +9,9 @@ struct DBKonnApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var delegate
     @ViewState private var model = AppModel(connector: DriverFactory.connector(hostKeyApprover: HostKeyPrompt.ask))
     @ViewState private var ui = UIState()
+    #if canImport(Sparkle)
+    @ViewState private var updater = AppUpdater()
+    #endif
 
     var body: some Scene {
         WindowGroup("DBKonn") {
@@ -25,7 +28,12 @@ struct DBKonnApp: App {
                 }
         }
         .windowToolbarStyle(.unifiedCompact)
-        .commands { DBKonnCommands(model: model, ui: ui) }
+        .commands {
+            DBKonnCommands(model: model, ui: ui)
+            #if canImport(Sparkle)
+            UpdaterCommands(updater: updater)
+            #endif
+        }
     }
 }
 
