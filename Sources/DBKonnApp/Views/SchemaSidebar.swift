@@ -203,12 +203,15 @@ struct WorkspaceView: View {
                 case .query(let tab)?:
                     QueryTabView(tab: tab, session: session).id(tab.id)
                 case nil:
+                    // Nothing open: the pane matches the panels around it
+                    // rather than the content colour of an open tab.
                     VStack(spacing: 10) {
                         Text("Open a table from the sidebar, or start a query.")
                             .foregroundStyle(theme.textSecondary)
                         Button("New Query (⌘T)") { session.newQueryTab() }
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(theme.bgSurface)
                 }
             }
             .background(theme.bgBase)
@@ -218,10 +221,18 @@ struct WorkspaceView: View {
 
 struct TabStrip: View {
     let session: ConnectionSession
+    @Environment(UIState.self) private var ui
     @Environment(\.theme) private var theme
 
     var body: some View {
         HStack(spacing: 0) {
+            Button { ui.showingSidebar.toggle() } label: {
+                Image(systemName: "sidebar.left").frame(width: 28, height: 28)
+            }
+            .buttonStyle(.borderless)
+            .foregroundStyle(ui.showingSidebar ? theme.textSecondary : theme.accent)
+            .help(ui.showingSidebar ? "Hide sidebar (⌃⌘S)" : "Show sidebar (⌃⌘S)")
+            Rectangle().fill(theme.border).frame(width: 1, height: 18)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 1) {
                     ForEach(session.tabs) { tab in

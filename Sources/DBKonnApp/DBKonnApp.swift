@@ -40,6 +40,24 @@ final class UIState {
     var showingHistory = false
     var showingCreateDatabase = false
     var importingCSV: CSVImportRequest?
+
+    /// Panel visibility, kept across launches. Full screen itself is the
+    /// window's own (⌃⌘F, the green button); these hide panels in or out of it.
+    var showingConnectionRail = UIState.flag(Keys.rail) {
+        didSet { UserDefaults.standard.set(showingConnectionRail, forKey: Keys.rail) }
+    }
+    var showingSidebar = UIState.flag(Keys.sidebar) {
+        didSet { UserDefaults.standard.set(showingSidebar, forKey: Keys.sidebar) }
+    }
+
+    private enum Keys {
+        static let rail = "showConnectionRail"
+        static let sidebar = "showSchemaSidebar"
+    }
+
+    private static func flag(_ key: String) -> Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    }
 }
 
 /// Asks whether to trust an SSH server key DBKonn has not seen before.

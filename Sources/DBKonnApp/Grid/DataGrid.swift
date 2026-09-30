@@ -48,6 +48,8 @@ struct DataGrid: NSViewRepresentable {
         let menu = NSMenu()
         menu.delegate = context.coordinator
         table.menu = menu
+        table.headerView = GridHeaderView(frame: NSRect(x: 0, y: 0, width: 0, height: 26))
+        table.cornerView = GridCornerView(frame: NSRect(x: 0, y: 0, width: 16, height: 26))
 
         let scroll = NSScrollView()
         scroll.documentView = table
@@ -67,6 +69,9 @@ struct DataGrid: NSViewRepresentable {
         table.backgroundColor = NSColor(theme.bgBase)
         table.gridColor = NSColor(theme.border)
         scroll.backgroundColor = NSColor(theme.bgBase)
+        let chrome = GridChrome(theme: theme)
+        (table.headerView as? GridHeaderView)?.chrome = chrome
+        (table.cornerView as? GridCornerView)?.chrome = chrome
 
         let names = columns.map(\.name)
         if names != coordinator.columnNames {
@@ -83,12 +88,11 @@ struct DataGrid: NSViewRepresentable {
         coordinator.themeID = theme.id
 
         for column in table.tableColumns {
-            let indicator: NSImage? =
-                column.identifier.rawValue == sortColumn
-                ? NSImage(named: sortDescending ? "NSDescendingSortIndicator" : "NSAscendingSortIndicator")
-                : nil
-            table.setIndicatorImage(indicator, in: column)
+            (column.headerCell as? GridHeaderCell)?.sortAscending =
+                column.identifier.rawValue == sortColumn ? !sortDescending : nil
         }
+        table.headerView?.needsDisplay = true
+        table.cornerView?.needsDisplay = true
         if table.selectedRowIndexes != selection {
             coordinator.syncingSelection = true
             table.selectRowIndexes(selection, byExtendingSelection: false)
@@ -101,6 +105,7 @@ struct DataGrid: NSViewRepresentable {
         let sample = rows.prefix(50)
         for (index, info) in columns.enumerated() {
             let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(info.name))
+            column.headerCell = GridHeaderCell(textCell: "")
             let header = info.isPrimaryKey ? "🔑 \(info.name)" : info.name
             column.title = header
             column.headerToolTip = "\(info.name) — \(info.dataType)\(info.nullable ? "" : " NOT NULL")"
@@ -254,5 +259,98 @@ final class GridTableView: NSTableView {
 
     @objc func copy(_ sender: Any?) {
         coordinator?.copySelection()
+    }
+}
+
+// MARK: - Header
+
+/// The header's colours and font, taken from the theme. The system header
+/// draws a translucent material of its own, which sits a shade off every
+/// theme — most visibly on an empty table, where the header is all there is.
+struct GridChrome {
+    var background = NSColor.windowBackgroundColor
+    var border = NSColor.separatorColor
+    var text = NSColor.secondaryLabelColor
+    var font = NSFont.systemFont(ofSize: 11, weight: .semibold)
+
+    init() {}
+
+    init(theme: Theme) {
+        background = NSColor(theme.bgSurface)
+        border = NSColor(theme.border)
+        text = NSColor(theme.textSecondary)
+        font = theme.monospacedChrome
+            ? .monospacedSystemFont(ofSize: 11, weight: .semibold)
+            : .systemFont(ofSize: 11, weight: .semibold)
+    }
+}
+
+final class GridHeaderView: NSTableHeaderView {
+    var chrome = GridChrome()
+
+    override func draw(_ dirtyRect: NSRect) {
+        chrome.background.setFill()
+        bounds.intersection(dirtyRect).fill()
+        super.draw(dirtyRect)
+    }
+}
+
+/// A column header drawn in theme colours, with a chevron for the sort.
+///
+/// It stores no object references: AppKit copies header cells, and a Swift
+/// subclass's object properties do not survive `NSCell`'s copy. The colours
+/// come from the header view it draws in.
+final class GridHeaderCell: NSTableHeaderCell {
+    /// `true` ascending, `false` descending, `nil` not the sort column.
+    var sortAscending: Bool?
+
+    override func draw(withFrame cellFrame: NSRect, in controlView: NSView) {
+        let chrome = (controlView as? GridHeaderView)?.chrome ?? GridChrome()
+        chrome.background.setFill()
+        cellFrame.fill()
+        chrome.border.setFill()
+        NSRect(x: cellFrame.maxX - 1, y: cellFrame.minY, width: 1, height: cellFrame.height).fill()
+        NSRect(x: cellFrame.minX, y: cellFrame.maxY - 1, width: cellFrame.width, height: 1).fill()
+        drawInterior(withFrame: cellFrame, in: controlView)
+    }
+
+    override func drawInterior(withFrame cellFrame: NSRect, in controlView: NSView) {
+        let chrome = (controlView as? GridHeaderView)?.chrome ?? GridChrome()
+        var textFrame = cellFrame.insetBy(dx: 6, dy: 0)
+        if let sortAscending,
+           let image = NSImage(systemSymbolName: sortAscending ? "chevron.up" : "chevron.down", accessibilityDescription: nil)?
+               .withSymbolConfiguration(
+                   NSImage.SymbolConfiguration(pointSize: 9, weight: .bold)
+                       .applying(NSImage.SymbolConfiguration(paletteColors: [chrome.text])))
+        {
+            let size = image.size
+            let rect = NSRect(
+                x: textFrame.maxX - size.width, y: cellFrame.midY - size.height / 2,
+                width: size.width, height: size.height)
+            image.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+            textFrame.size.width -= size.width + 4
+        }
+        let paragraph = NSMutableParagraphStyle()
+        paragraph.lineBreakMode = .byTruncatingTail
+        let title = NSAttributedString(string: stringValue, attributes: [
+            .font: chrome.font, .foregroundColor: chrome.text, .paragraphStyle: paragraph,
+        ])
+        let height = ceil(chrome.font.ascender - chrome.font.descender)
+        title.draw(
+            with: NSRect(x: textFrame.minX, y: cellFrame.midY - height / 2, width: max(textFrame.width, 0), height: height),
+            options: [.usesLineFragmentOrigin, .truncatesLastVisibleLine])
+    }
+}
+
+/// The square above the vertical scroller, beside the header.
+final class GridCornerView: NSView {
+    var chrome = GridChrome()
+
+    override func draw(_ dirtyRect: NSRect) {
+        chrome.background.setFill()
+        bounds.intersection(dirtyRect).fill()
+        chrome.border.setFill()
+        let bottom = isFlipped ? bounds.maxY - 1 : bounds.minY
+        NSRect(x: bounds.minX, y: bottom, width: bounds.width, height: 1).fill()
     }
 }

@@ -11,12 +11,16 @@ struct MainView: View {
         @Bindable var ui = ui
         VStack(spacing: 0) {
             HStack(spacing: 0) {
-                ConnectionRail()
-                Rectangle().fill(theme.border).frame(width: 1)
+                if ui.showingConnectionRail {
+                    ConnectionRail()
+                    Rectangle().fill(theme.border).frame(width: 1)
+                }
                 if let session = model.activeSession {
                     HSplitView {
-                        SchemaSidebar(session: session)
-                            .frame(minWidth: 190, idealWidth: 250, maxWidth: 420)
+                        if ui.showingSidebar {
+                            SchemaSidebar(session: session)
+                                .frame(minWidth: 190, idealWidth: 250, maxWidth: 420)
+                        }
                         WorkspaceView(session: session)
                             .frame(minWidth: 420)
                     }
@@ -90,7 +94,7 @@ struct WelcomeView: View {
                                     Text(config.engine.uiName).foregroundStyle(theme.textMuted)
                                 }
                                 .padding(.horizontal, 10).padding(.vertical, 6)
-                                .background(theme.bgSurface, in: RoundedRectangle(cornerRadius: 6))
+                                .background(theme.bgOverlay, in: RoundedRectangle(cornerRadius: 6))
                             }
                             .buttonStyle(.plain)
                         }
@@ -101,7 +105,7 @@ struct WelcomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.bgBase)
+        .background(theme.bgSurface)
     }
 }
 

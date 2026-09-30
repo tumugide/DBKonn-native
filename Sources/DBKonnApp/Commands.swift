@@ -17,6 +17,8 @@ struct DBKonnCommands: Commands {
         if case .table(let tab)? = session?.activeTab { return tab }
         return nil
     }
+    /// Both side panels hidden, leaving the tabs the whole window.
+    private var focusMode: Bool { !ui.showingSidebar && !ui.showingConnectionRail }
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
@@ -48,6 +50,23 @@ struct DBKonnCommands: Commands {
             Divider()
             Button("Close Tab") { if let id = session?.activeTabID { session?.closeTab(id) } }
                 .disabled(session?.activeTabID == nil)
+        }
+
+        // View menu. "Enter Full Screen" (⌃⌘F) is the system's own item.
+        CommandGroup(replacing: .sidebar) {
+            Button(ui.showingSidebar ? "Hide Sidebar" : "Show Sidebar") { ui.showingSidebar.toggle() }
+                .keyboardShortcut("s", modifiers: [.control, .command])
+            Button(ui.showingConnectionRail ? "Hide Connections" : "Show Connections") {
+                ui.showingConnectionRail.toggle()
+            }
+            .keyboardShortcut("k", modifiers: [.control, .command])
+            Button(focusMode ? "Exit Focus Mode" : "Focus Mode") {
+                let show = focusMode
+                ui.showingSidebar = show
+                ui.showingConnectionRail = show
+            }
+            .keyboardShortcut("f", modifiers: [.control, .command, .shift])
+            Divider()
         }
 
         CommandMenu("Query") {
