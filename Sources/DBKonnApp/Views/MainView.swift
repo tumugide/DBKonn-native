@@ -220,17 +220,16 @@ struct StatusBar: View {
                     .foregroundStyle(theme.textMuted)
                     .lineLimit(1)
             }
-            Menu {
+            ThemedMenu {
                 ForEach(Theme.all) { theme in
                     Button(theme.label) { model.themeID = theme.id }
                 }
             } label: {
                 Text(Theme.named(model.themeID).label)
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
         }
         .buttonStyle(.borderless)
+        .tint(theme.accent)
         .font(theme.uiFont(11))
         .padding(.horizontal, 10)
         .frame(height: 24)

@@ -70,10 +70,11 @@ struct QueryTabView: View {
             Button { tab.cancel() } label: { Label("Stop", systemImage: "stop.fill") }
                 .disabled(!tab.running)
                 .help("⌘.")
-            if tab.running { ProgressView().controlSize(.small) }
+            ProgressView().controlSize(.small).tint(theme.accent)
+                .opacity(tab.running ? 1 : 0)
             Spacer()
             ExportMenu(tab: .query(tab))
-            Menu {
+            ThemedMenu {
                 let saved = model.savedQueries.filter { $0.connId == session.config.id }
                 if saved.isEmpty { Text("No saved queries") }
                 ForEach(saved) { query in
@@ -88,12 +89,12 @@ struct QueryTabView: View {
                     }
                 }
             } label: { Label("Saved", systemImage: "bookmark") }
-                .menuStyle(.borderlessButton)
-                .fixedSize()
             Button { savingName = "" } label: { Label("Save", systemImage: "square.and.arrow.down") }
                 .disabled(tab.sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
         }
         .buttonStyle(.borderless)
+        .foregroundStyle(theme.textPrimary)
+        .tint(theme.accent)
         .labelStyle(.titleAndIcon)
         .font(theme.uiFont(11))
         .padding(.horizontal, 10)

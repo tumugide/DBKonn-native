@@ -74,15 +74,13 @@ struct ExportMenu: View {
     @Environment(AppModel.self) private var model
 
     var body: some View {
-        Menu {
+        ThemedMenu {
             ForEach(ExportFormat.allCases) { format in
                 Button(format.label) { ExportAction.export(format, tab: tab, model: model) }
             }
         } label: {
             Label("Export", systemImage: "square.and.arrow.up")
         }
-        .menuStyle(.borderlessButton)
-        .fixedSize()
         .disabled(!ExportAction.canExport(tab))
         .help("Export up to \(Exporter.maxRows.formatted()) rows")
     }

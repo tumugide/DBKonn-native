@@ -67,6 +67,14 @@ public final class ConnectionSession: Identifiable {
         }
     }
 
+    /// The manual refresh (sidebar button, ⌘R): the schema tree, then the
+    /// table in the active tab so its rows are current too.
+    public func refreshAll() async {
+        guard !loadingSchema else { return }
+        await refreshSchema()
+        if case .table(let tab)? = activeTab { await tab.reload() }
+    }
+
     /// Reload the selected schema's objects. A `quiet` refresh (the 30s
     /// background one) leaves the sidebar alone on failure: a dropped
     /// network for a moment should not replace the table list with an error.

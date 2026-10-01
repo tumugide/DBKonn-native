@@ -26,7 +26,7 @@ struct TableTabView: View {
                 Rectangle().fill(theme.border).frame(height: 1)
             }
             HSplitView {
-                grid.frame(minWidth: 300)
+                grid.frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
                 if let inspector {
                     RecordEditor(
                         tab: tab,
@@ -34,9 +34,10 @@ struct TableTabView: View {
                         onClose: { self.inspector = nil },
                         onInserted: { self.inspector = .edit },
                         draft: recordDraft)
-                    .frame(minWidth: 260, idealWidth: 320, maxWidth: 520)
+                    .frame(minWidth: 260, idealWidth: 320, maxWidth: 520, maxHeight: .infinity)
                 }
             }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             Rectangle().fill(theme.border).frame(height: 1)
             footer
         }
@@ -69,38 +70,43 @@ struct TableTabView: View {
     // MARK: - Grid
 
     private var grid: some View {
-        ZStack {
-            DataGrid(
-                columns: tab.columns,
-                rows: tab.rows,
-                version: tab.rowsVersion,
-                sortColumn: tab.orderBy,
-                sortDescending: tab.orderDesc,
-                selection: $selection,
-                theme: theme,
-                onSort: { column in Task { await tab.toggleSort(column) } },
-                onDoubleClick: { row in
-                    selection = [row]
-                    inspector = .edit
-                },
-                contextMenu: menu(row:column:))
-            if let error = tab.error {
-                VStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle").font(.title)
-                    Text(error).multilineTextAlignment(.center).textSelection(.enabled)
-                    Button("Retry") { Task { await tab.reload() } }
+        // The grid is the base layer and always fills the pane; the error,
+        // empty and loading states are overlays, so none of them can change
+        // the pane's size.
+        DataGrid(
+            columns: tab.columns,
+            rows: tab.rows,
+            version: tab.rowsVersion,
+            sortColumn: tab.orderBy,
+            sortDescending: tab.orderDesc,
+            selection: $selection,
+            theme: theme,
+            onSort: { column in Task { await tab.toggleSort(column) } },
+            onDoubleClick: { row in
+                selection = [row]
+                inspector = .edit
+            },
+            contextMenu: menu(row:column:))
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .overlay {
+                if let error = tab.error {
+                    VStack(spacing: 8) {
+                        Image(systemName: "exclamationmark.triangle").font(.title)
+                        Text(error).multilineTextAlignment(.center).textSelection(.enabled)
+                        Button("Retry") { Task { await tab.reload() } }
+                    }
+                    .foregroundStyle(theme.danger)
+                    .padding(20)
+                    .background(theme.bgOverlay, in: RoundedRectangle(cornerRadius: 8))
+                } else if !tab.loading && tab.rows.isEmpty && !tab.columns.isEmpty {
+                    Text(tab.appliedFilter == nil ? "No rows" : "No rows match the filter")
+                        .foregroundStyle(theme.textMuted)
                 }
-                .foregroundStyle(theme.danger)
-                .padding(20)
-                .background(theme.bgOverlay, in: RoundedRectangle(cornerRadius: 8))
-            } else if !tab.loading && tab.rows.isEmpty && !tab.columns.isEmpty {
-                Text(tab.appliedFilter == nil ? "No rows" : "No rows match the filter")
-                    .foregroundStyle(theme.textMuted)
             }
-            if tab.loading {
-                ProgressView().padding(12).background(theme.bgOverlay.opacity(0.9), in: RoundedRectangle(cornerRadius: 8))
+            .overlay {
+                if tab.loading { LoadingOverlay(label: "Loading…") }
             }
-        }
+            .clipped()
     }
 
     private func menu(row: Int, column: Int) -> [GridMenuItem] {
@@ -200,9 +206,10 @@ struct TableTabView: View {
                 .disabled(tab.page == 0 || tab.loading)
             Text("Page \(tab.page + 1)\(tab.pageCount.map { " of \($0)" } ?? "")")
                 .monospacedDigit()
+                .foregroundStyle(theme.textPrimary)
             Button { Task { await tab.goToPage(tab.page + 1) } } label: { Image(systemName: "chevron.right") }
                 .disabled(tab.loading || (tab.pageCount.map { tab.page + 1 >= $0 } ?? (tab.rows.count < tab.pageSize)))
-            Menu("\(tab.pageSize == Int(PageRequest.loadAllLimit) ? "All (50k)" : "\(tab.pageSize)") / page") {
+            ThemedMenu {
                 ForEach(TableTab.pageSizes, id: \.self) { size in
                     if size == Int(PageRequest.loadAllLimit) {
                         Button("All (up to 50,000)…") { confirmingLoadAll = true }
@@ -210,9 +217,9 @@ struct TableTabView: View {
                         Button("\(size)") { Task { await tab.setPageSize(size) } }
                     }
                 }
+            } label: {
+                Text("\(tab.pageSize == Int(PageRequest.loadAllLimit) ? "All (50k)" : "\(tab.pageSize)") / page")
             }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
 
             Spacer()
             if let total = tab.totalRows {
@@ -225,6 +232,8 @@ struct TableTabView: View {
                 .help("Record editor")
         }
         .buttonStyle(.borderless)
+        .foregroundStyle(theme.textPrimary)
+        .tint(theme.accent)
         .font(theme.uiFont(11))
         .padding(.horizontal, 10)
         .frame(height: 30)
@@ -243,16 +252,10 @@ struct FilterBar: View {
         VStack(alignment: .leading, spacing: 6) {
             ForEach($tab.filterRules) { $rule in
                 HStack(spacing: 6) {
-                    Picker("Column", selection: $rule.column) {
-                        ForEach(tab.columns, id: \.name) { Text($0.name).tag($0.name) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 170)
-                    Picker("Operator", selection: $rule.op) {
-                        ForEach(FilterOperator.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 120)
+                    ThemedPicker(selection: $rule.column, options: tab.columns.map { ($0.name, $0.name) })
+                        .frame(width: 170)
+                    ThemedPicker(selection: $rule.op, options: FilterOperator.allCases.map { ($0, $0.rawValue) })
+                        .frame(width: 120)
                     if !rule.op.isNullary {
                         TextField(rule.op.isList ? "a, b, c" : "value", text: $rule.value)
                             .textFieldStyle(.roundedBorder)
@@ -260,11 +263,8 @@ struct FilterBar: View {
                     } else {
                         Spacer()
                     }
-                    Picker("Join", selection: $rule.conjunction) {
-                        ForEach(Conjunction.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-                    }
-                    .labelsHidden()
-                    .frame(width: 70)
+                    ThemedPicker(selection: $rule.conjunction, options: Conjunction.allCases.map { ($0, $0.rawValue) })
+                        .frame(width: 70)
                     Button {
                         tab.filterRules.removeAll { $0.id == rule.id }
                     } label: { Image(systemName: "minus.circle") }
@@ -282,6 +282,7 @@ struct FilterBar: View {
             }
             .buttonStyle(.borderless)
         }
+        .foregroundStyle(theme.textPrimary)
         .padding(8)
         .background(theme.bgSurface)
         .onAppear {

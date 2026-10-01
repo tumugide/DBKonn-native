@@ -13,6 +13,7 @@
 		0B23E92B8A93DA2BD06E7C21 /* ViewState.swift in Sources */ = {isa = PBXBuildFile; fileRef = F2F26F60E69B050787D141D0 /* ViewState.swift */; };
 		15291C6375AA0DCE2D246A7E /* Sparkle in Frameworks */ = {isa = PBXBuildFile; productRef = F04A3232A1B4798C0413E3CD /* Sparkle */; };
 		1CAC2D1F764F7ECC50D3B93C /* DBKonnApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = 82B8D01CBCBF7D4D2CA374C7 /* DBKonnApp.swift */; };
+		2939917AB5D6C48D40C1DC7F /* ThemedControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = E0B10CA1227689CC584D4CAC /* ThemedControls.swift */; };
 		3BDF7C8B180776CEA8D22D0E /* SQLEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1272B8638F6958D756651187 /* SQLEditor.swift */; };
 		42338755D712D112978226C0 /* MainView.swift in Sources */ = {isa = PBXBuildFile; fileRef = D739BE77FF46ACB34DBA96F8 /* MainView.swift */; };
 		50BE51C3506E8FE9667DC306 /* DBKonnUIModel in Frameworks */ = {isa = PBXBuildFile; productRef = 1ECDC34614E9AC02E0016F7F /* DBKonnUIModel */; };
@@ -47,6 +48,7 @@
 		C3B0836DC0BB034D11FDA547 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		C9C2B4FD6CE9B2F75DC96959 /* TableTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableTabView.swift; sourceTree = "<group>"; };
 		D739BE77FF46ACB34DBA96F8 /* MainView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainView.swift; sourceTree = "<group>"; };
+		E0B10CA1227689CC584D4CAC /* ThemedControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ThemedControls.swift; sourceTree = "<group>"; };
 		F2F26F60E69B050787D141D0 /* ViewState.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ViewState.swift; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -69,6 +71,7 @@
 			isa = PBXGroup;
 			children = (
 				C3B0836DC0BB034D11FDA547 /* Theme.swift */,
+				E0B10CA1227689CC584D4CAC /* ThemedControls.swift */,
 			);
 			path = Theme;
 			sourceTree = "<group>";
@@ -261,6 +264,7 @@
 				5DB8C3652F4B3D8409CE25E9 /* Sheets.swift in Sources */,
 				00F37321823AE0E59474F84D /* TableTabView.swift in Sources */,
 				EE9580F81939A3019CD599E5 /* Theme.swift in Sources */,
+				2939917AB5D6C48D40C1DC7F /* ThemedControls.swift in Sources */,
 				C6146C6F9FF54C9618A2D88C /* Updater.swift in Sources */,
 				0B23E92B8A93DA2BD06E7C21 /* ViewState.swift in Sources */,
 			);

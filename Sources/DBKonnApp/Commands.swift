@@ -87,10 +87,7 @@ struct DBKonnCommands: Commands {
 
         CommandMenu("Database") {
             Button("Refresh") {
-                Task {
-                    await session?.refreshSchema()
-                    await tableTab?.reload()
-                }
+                Task { await session?.refreshAll() }
             }
             .keyboardShortcut("r")
             .disabled(session == nil)

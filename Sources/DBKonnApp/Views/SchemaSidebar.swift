@@ -54,7 +54,7 @@ struct SchemaSidebar: View {
             .scrollContentBackground(.hidden)
             .overlay {
                 if session.loadingSchema && session.tables.isEmpty {
-                    ProgressView()
+                    LoadingOverlay(dimmed: false)
                 } else if !session.loadingSchema, session.schemaError == nil, !hasVisibleObjects {
                     Text(emptyMessage)
                         .foregroundStyle(theme.textMuted)
@@ -73,33 +73,35 @@ struct SchemaSidebar: View {
                 Text(session.config.name.isEmpty ? session.config.displayDescription : session.config.name)
                     .font(theme.uiFont(12, weight: .semibold)).lineLimit(1)
                 Spacer()
-                Button { Task { await session.refreshSchema() } } label: { Image(systemName: "arrow.clockwise") }
-                    .help("Refresh (⌘R)")
+                Button { Task { await session.refreshAll() } } label: {
+                    ZStack {
+                        Image(systemName: "arrow.clockwise").opacity(session.loadingSchema ? 0 : 1)
+                        if session.loadingSchema { ProgressView().controlSize(.small).tint(theme.accent) }
+                    }
+                    .frame(width: 16, height: 16)
+                }
+                .disabled(session.loadingSchema)
+                .help("Refresh databases, schemas and tables (⌘R)")
                 Button { session.newQueryTab() } label: { Image(systemName: "square.and.pencil") }
                     .help("New query (⌘T)")
             }
             .buttonStyle(.borderless)
+            .foregroundStyle(theme.textPrimary)
 
             if session.databases.count > 1 || session.engine == .mysql {
-                Picker("Database", selection: Binding(
-                    get: { session.currentDatabase ?? "" },
-                    set: { name in Task { await session.switchDatabase(name) } }
-                )) {
-                    ForEach(session.databases, id: \.self) { Text($0).tag($0) }
-                    if !session.databases.contains(session.currentDatabase ?? "") {
-                        Text(session.currentDatabase ?? "—").tag(session.currentDatabase ?? "")
-                    }
-                }
-                .labelsHidden()
+                ThemedPicker(
+                    selection: Binding(
+                        get: { session.currentDatabase ?? "" },
+                        set: { name in Task { await session.switchDatabase(name) } }),
+                    options: (session.databases + (session.databases.contains(session.currentDatabase ?? "")
+                        ? [] : [session.currentDatabase ?? ""])).map { ($0, $0.isEmpty ? "—" : $0) })
             }
             if session.engine.supportsSchemas, session.schemas.count > 1 {
-                Picker("Schema", selection: Binding(
-                    get: { session.selectedSchema ?? "" },
-                    set: { session.selectedSchema = $0 }
-                )) {
-                    ForEach(session.schemas, id: \.name) { Text($0.name).tag($0.name) }
-                }
-                .labelsHidden()
+                ThemedPicker(
+                    selection: Binding(
+                        get: { session.selectedSchema ?? "" },
+                        set: { session.selectedSchema = $0 }),
+                    options: session.schemas.map { ($0.name, $0.name) })
             }
             TextField("Filter objects", text: $search)
                 .textFieldStyle(.roundedBorder)
