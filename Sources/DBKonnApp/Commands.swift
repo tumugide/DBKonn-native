@@ -85,6 +85,15 @@ struct DBKonnCommands: Commands {
                 .keyboardShortcut(".")
                 .disabled(queryTab?.running != true)
             Divider()
+            Button("Explain") { if let queryTab { ExplainAction.run(queryTab, analyze: false) } }
+                .keyboardShortcut("e")
+                .disabled(queryTab == nil || queryTab?.running == true || queryTab?.explaining == true
+                    || queryTab?.canExplain == false)
+            Button("Explain Analyze…") { if let queryTab { ExplainAction.run(queryTab, analyze: true) } }
+                .keyboardShortcut("e", modifiers: [.command, .option])
+                .disabled(queryTab == nil || queryTab?.running == true || queryTab?.explaining == true
+                    || queryTab.map { !ExplainRequest.supportsAnalyze($0.engine) } ?? true)
+            Divider()
             Button("Open Table…") { ui.showingQuickOpen = true }
                 .keyboardShortcut("p")
                 .disabled(session == nil)

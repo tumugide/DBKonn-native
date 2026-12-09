@@ -29,4 +29,20 @@ struct ConnectionGroupingTests {
         #expect(String(decoding: data, as: UTF8.self).contains("\"group\":\"Staging\""))
         #expect(try JSONDecoder().decode(ConnectionConfig.self, from: data).group == "Staging")
     }
+
+    @Test func movingChangesOnlyTheGroup() {
+        let original = c("a", "Work")
+        #expect(ConnectionGrouping.moving(original, to: "Staging")?.group == "Staging")
+        #expect(ConnectionGrouping.moving(original, to: "  Staging ")?.group == "Staging")
+        #expect(ConnectionGrouping.moving(original, to: nil)?.group == nil)
+        #expect(ConnectionGrouping.moving(original, to: "Work") == nil)
+        #expect(ConnectionGrouping.moving(c("b"), to: "  ") == nil)
+        #expect(ConnectionGrouping.moving(original, to: "Staging")?.id == "a")
+    }
+
+    @Test func dragPayloadRoundTrips() {
+        let payload = ConnectionGrouping.dragPayload(for: c("abc-123"))
+        #expect(ConnectionGrouping.connectionID(fromDragPayload: payload) == "abc-123")
+        #expect(ConnectionGrouping.connectionID(fromDragPayload: "some other text") == nil)
+    }
 }

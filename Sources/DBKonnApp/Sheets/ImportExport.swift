@@ -257,6 +257,8 @@ struct CSVImportSheet: View {
                 let count = try await session.importCSV(request.csv, into: target)
                 model.status = "Imported \(count.formatted()) row(s) from \(request.fileName) into \(target.name)"
                 dismiss()
+            } catch is CancellationError {
+                // Declined the production confirmation; nothing was imported.
             } catch {
                 self.error = error.userMessage
             }

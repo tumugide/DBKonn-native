@@ -18,6 +18,9 @@ public struct QueryResult: Sendable, Equatable {
     /// `0` after an `UPDATE` means no row matched — that is an
     /// optimistic-concurrency conflict, not an error, and the UI must say so.
     public var affectedRows: UInt64?
+    /// `true` when the driver stopped reading at a row cap, so more rows
+    /// existed than ``rows`` holds.
+    public var truncated: Bool
 
     public init(
         columns: [ColumnInfo] = [],
@@ -25,7 +28,8 @@ public struct QueryResult: Sendable, Equatable {
         rowCount: Int = 0,
         executionTimeMs: UInt64 = 0,
         error: String? = nil,
-        affectedRows: UInt64? = nil
+        affectedRows: UInt64? = nil,
+        truncated: Bool = false
     ) {
         self.columns = columns
         self.rows = rows
@@ -33,6 +37,7 @@ public struct QueryResult: Sendable, Equatable {
         self.executionTimeMs = executionTimeMs
         self.error = error
         self.affectedRows = affectedRows
+        self.truncated = truncated
     }
 
     public static func empty() -> QueryResult { QueryResult() }

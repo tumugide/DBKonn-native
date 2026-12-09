@@ -2,6 +2,7 @@ import DBKonnCore
 import Foundation
 import Logging
 import MySQLNIO
+import NIOConcurrencyHelpers
 import NIOCore
 import NIOPosix
 import NIOSSL
@@ -114,26 +115,44 @@ public actor MySQLDriver: DatabaseConnection {
     // MARK: - Execution
 
     public func execute(sql: String, binds: [RowValue]) async throws -> QueryResult {
+        try await execute(sql: sql, binds: binds, maxRows: nil)
+    }
+
+    public func execute(sql: String, binds: [RowValue], maxRows: Int?) async throws -> QueryResult {
         guard !closed else { throw DBKonnError.connection("The MySQL connection is closed") }
         guard !connection.isClosed else { throw DBKonnError.connectionLostBeforeSending }
         let clock = ContinuousClock()
         let start = clock.now
         let raw: MySQLRawResult
+        // Past the cap the rest of the rows are skipped unread and the
+        // statement is killed from a side session, so the server stops
+        // producing them. Awaited below so the kill cannot hit a later
+        // statement.
+        let cap = maxRows.flatMap { $0 > 0 ? $0 : nil }
+        let killer = NIOLockedValueBox<Task<Void, Never>?>(nil)
+        let kill: @Sendable () -> Void = {
+            killer.withLockedValue { $0 = Task { await self.cancelRunningQuery() } }
+        }
+        let onTruncate: (@Sendable () -> Void)? = cap == nil ? nil : kill
         do {
             raw = try await withTaskCancellationHandler {
                 if binds.isEmpty {
-                    return try await Self.runText(sql, on: connection, logger: logger)
+                    let command = MySQLTextQuery(sql: sql, maxRows: cap, onTruncate: onTruncate)
+                    try await connection.send(command, logger: logger).get()
+                    return command.result
                 }
-                let command = MySQLPreparedQuery(sql: sql, binds: binds)
+                let command = MySQLPreparedQuery(sql: sql, binds: binds, maxRows: cap, onTruncate: onTruncate)
                 try await connection.send(command, logger: logger).get()
                 return command.result
             } onCancel: {
                 Task { await self.cancelRunningQuery() }
             }
         } catch {
+            await killer.withLockedValue { $0 }?.value
             throw Self.queryError(error)
         }
-        transactionOpen = raw.status.contains(.SERVER_STATUS_IN_TRANS)
+        await killer.withLockedValue { $0 }?.value
+        if !raw.interrupted { transactionOpen = raw.status.contains(.SERVER_STATUS_IN_TRANS) }
         let elapsed = (clock.now - start).millisecondsUInt64
 
         guard raw.hasResultSet else {
@@ -145,7 +164,8 @@ public actor MySQLDriver: DatabaseConnection {
         let rows = raw.rows.map { values in
             zip(values, raw.columns).map { MySQLValueDecoder.decode($0, column: $1, format: raw.format) }
         }
-        return QueryResult(columns: columns, rows: rows, rowCount: rows.count, executionTimeMs: elapsed)
+        return QueryResult(
+            columns: columns, rows: rows, rowCount: rows.count, executionTimeMs: elapsed, truncated: raw.truncated)
     }
 
     private static func runText(_ sql: String, on connection: MySQLConnection, logger: Logger) async throws -> MySQLRawResult {

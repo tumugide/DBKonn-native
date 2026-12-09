@@ -38,13 +38,16 @@ public enum QueryLimits {
         rows == 0 ? "No row cap" : "\(rows.formatted()) rows"
     }
 
-    /// Keeps at most `cap` rows (`0` = all). `total` is the row count before
-    /// truncation, set only when rows were dropped.
+    /// Keeps at most `cap` rows (`0` = all). `total` is non-nil only when rows
+    /// were dropped: the row count before truncation, or, when the driver
+    /// already stopped at the cap (``QueryResult/truncated``), the rows kept.
     public static func capped(_ result: QueryResult, cap: Int) -> (result: QueryResult, total: Int?) {
+        if result.truncated { return (result, result.rows.count) }
         guard cap > 0, result.rows.count > cap else { return (result, nil) }
         var out = result
         out.rows = Array(result.rows.prefix(cap))
         out.rowCount = cap
+        out.truncated = true
         return (out, result.rows.count)
     }
 }

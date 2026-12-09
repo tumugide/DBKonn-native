@@ -16,6 +16,20 @@ enum PostgresDDLBuilder {
         /// `attgenerated`: "s" (stored) or "".
         var generated: String
         var comment: String?
+        /// Foreign-data-wrapper options (`attfdwoptions`), foreign tables only.
+        var options: [Option] = []
+    }
+
+    /// One `OPTIONS (name 'value')` entry.
+    struct Option: Equatable {
+        var name: String
+        var value: String
+    }
+
+    /// What makes a table foreign: its server and the table-level options.
+    struct ForeignTable: Equatable {
+        var server: String
+        var options: [Option] = []
     }
 
     struct Constraint: Equatable {
@@ -36,6 +50,8 @@ enum PostgresDDLBuilder {
         var comment: String?
         /// `pg_get_partkeydef`, for partitioned tables.
         var partitionKey: String?
+        /// Set for a foreign table.
+        var foreign: ForeignTable?
     }
 
     static func quote(_ identifier: String) -> String {
@@ -44,6 +60,17 @@ enum PostgresDDLBuilder {
 
     static func literal(_ text: String) -> String {
         "'" + text.replacingOccurrences(of: "'", with: "''") + "'"
+    }
+
+    /// ` OPTIONS (a 'x', b 'y')`, or nothing for an empty list. Option names are
+    /// bare when they look like plain identifiers, as in `psql`'s output.
+    static func optionsClause(_ options: [Option]) -> String {
+        guard !options.isEmpty else { return "" }
+        let items = options.map { option -> String in
+            let simple = option.name.range(of: "^[a-z_][a-z0-9_]*$", options: .regularExpression) != nil
+            return "\(simple ? option.name : quote(option.name)) \(literal(option.value))"
+        }
+        return " OPTIONS (" + items.joined(separator: ", ") + ")"
     }
 
     static func build(_ table: Table) -> String {
@@ -58,8 +85,11 @@ enum PostgresDDLBuilder {
         for constraint in sorted {
             lines.append("    CONSTRAINT \(quote(constraint.name)) \(constraint.definition)")
         }
-        var script = "CREATE TABLE \(qualified) (\n" + lines.joined(separator: ",\n") + "\n)"
-        if let key = table.partitionKey, !key.isEmpty { script += " PARTITION BY \(key)" }
+        let keyword = table.foreign == nil ? "TABLE" : "FOREIGN TABLE"
+        var script = "CREATE \(keyword) \(qualified) (\n" + lines.joined(separator: ",\n") + "\n)"
+        if let foreign = table.foreign {
+            script += " SERVER \(quote(foreign.server))" + optionsClause(foreign.options)
+        } else if let key = table.partitionKey, !key.isEmpty { script += " PARTITION BY \(key)" }
         script += ";"
 
         for index in table.indexes { script += "\n\n" + (index.hasSuffix(";") ? index : index + ";") }
@@ -78,7 +108,7 @@ enum PostgresDDLBuilder {
     }
 
     static func columnDefinition(_ column: Column) -> String {
-        var parts = [quote(column.name), column.type]
+        var parts = [quote(column.name), column.type + optionsClause(column.options)]
         if column.generated == "s", let expr = column.defaultExpr {
             parts.append("GENERATED ALWAYS AS (\(expr)) STORED")
         } else if column.identity == "a" {

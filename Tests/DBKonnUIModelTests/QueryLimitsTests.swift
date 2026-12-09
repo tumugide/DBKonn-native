@@ -18,6 +18,15 @@ struct QueryLimitsTests {
         #expect(r.rows.count == 10 && r.rowCount == 10 && total == 50)
     }
 
+    @Test("a result the driver already truncated is reported as capped")
+    func driverTruncated() {
+        var driverResult = Self.result(10)
+        driverResult.truncated = true
+        let (r, total) = QueryLimits.capped(driverResult, cap: 10)
+        #expect(r.rows.count == 10 && total == 10)
+        #expect(QueryLimits.capped(Self.result(50), cap: 10).result.truncated)
+    }
+
     @Test("under the cap, or cap 0, leaves the result alone")
     func untouched() {
         #expect(QueryLimits.capped(Self.result(5), cap: 10).total == nil)

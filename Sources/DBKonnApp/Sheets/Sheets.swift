@@ -145,6 +145,8 @@ struct StructureSheet: View {
             do {
                 lastSQL = try await tab.alter(request)
                 newName = ""; newType = ""; newDefault = ""; renameTo = ""; indexName = ""; indexColumns = []
+            } catch is CancellationError {
+                // Declined the production confirmation; nothing ran.
             } catch {
                 self.error = error.userMessage
             }
@@ -275,6 +277,8 @@ struct CreateDatabaseSheet: View {
                         do {
                             try await model.activeSession?.createDatabase(name)
                             dismiss()
+                        } catch is CancellationError {
+                            // Declined the production confirmation.
                         } catch {
                             self.error = error.userMessage
                         }

@@ -72,8 +72,12 @@ public actor SQLiteDriver: DatabaseConnection {
     // MARK: - Execution
 
     public func execute(sql: String, binds: [RowValue]) async throws -> QueryResult {
+        try await execute(sql: sql, binds: binds, maxRows: nil)
+    }
+
+    public func execute(sql: String, binds: [RowValue], maxRows: Int?) async throws -> QueryResult {
         try await withTaskCancellationHandler {
-            try executeNow(sql: sql, binds: binds)
+            try executeNow(sql: sql, binds: binds, maxRows: maxRows)
         } onCancel: {
             self.interrupt()
         }
@@ -87,14 +91,20 @@ public actor SQLiteDriver: DatabaseConnection {
     /// driver needed two code paths (sqlx's prepared path silently ran only
     /// the first statement of a script); stepping `sqlite3_prepare_v2`'s tail
     /// handles both.
-    private func executeNow(sql: String, binds: [RowValue]) throws -> QueryResult {
+    ///
+    /// With `maxRows`, stepping stops as soon as one row past the cap shows
+    /// there is more; the statement is then finalized (which abandons the
+    /// rest of the scan) and the result is flagged ``QueryResult/truncated``.
+    private func executeNow(sql: String, binds: [RowValue], maxRows: Int? = nil) throws -> QueryResult {
         let db = try handle()
         let clock = ContinuousClock()
         let start = clock.now
 
-        var resultSet: (columns: [ColumnInfo], rows: [[RowValue]])?
+        var resultSet: (columns: [ColumnInfo], rows: [[RowValue]], truncated: Bool)?
         var changed: Int64 = 0
         var ranAnyStatement = false
+        var truncated = false
+        let cap = maxRows.flatMap { $0 > 0 ? $0 : nil }
 
         try sql.withCString { base in
             var cursor: UnsafePointer<CChar>? = base
@@ -118,12 +128,17 @@ public actor SQLiteDriver: DatabaseConnection {
                 }
                 ranAnyStatement = true
 
+                truncated = false  // belongs to this statement's result set only
                 let before = sqlite3_total_changes64(db)
                 let columnCount = Int(sqlite3_column_count(statement))
                 var rows: [[RowValue]] = []
                 loop: while true {
                     switch sqlite3_step(statement) {
                     case SQLITE_ROW:
+                        if let cap, rows.count >= cap {
+                            truncated = true
+                            break loop
+                        }
                         rows.append((0..<columnCount).map { value(statement, Int32($0)) })
                     case SQLITE_DONE:
                         break loop
@@ -132,7 +147,7 @@ public actor SQLiteDriver: DatabaseConnection {
                     }
                 }
                 if columnCount > 0 {
-                    resultSet = (columns(statement, count: columnCount, firstRow: rows.first), rows)
+                    resultSet = (columns(statement, count: columnCount, firstRow: rows.first), rows, truncated)
                 } else {
                     changed += sqlite3_total_changes64(db) - before
                 }
@@ -143,7 +158,8 @@ public actor SQLiteDriver: DatabaseConnection {
         if let resultSet {
             return QueryResult(
                 columns: resultSet.columns, rows: resultSet.rows,
-                rowCount: resultSet.rows.count, executionTimeMs: elapsed.millisecondsUInt64)
+                rowCount: resultSet.rows.count, executionTimeMs: elapsed.millisecondsUInt64,
+                truncated: resultSet.truncated)
         }
         return QueryResult(
             executionTimeMs: elapsed.millisecondsUInt64, affectedRows: UInt64(max(0, changed)))

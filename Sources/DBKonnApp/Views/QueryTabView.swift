@@ -21,7 +21,7 @@ struct QueryTabView: View {
                 VStack(spacing: 0) {
                     SQLEditor(
                         text: $tab.sql, selection: $tab.selection, dialect: session.engine,
-                        error: tab.syntaxError, theme: theme, completions: completionWords)
+                        error: tab.syntaxError, theme: theme, completion: tab.completion)
                     if let error = tab.syntaxError {
                         HStack {
                             Image(systemName: "exclamationmark.circle")
@@ -40,6 +40,7 @@ struct QueryTabView: View {
                 results.frame(minHeight: 120)
             }
         }
+        .sheet(isPresented: $tab.showingPlan) { PlanSheet(tab: tab) }
         .alert("Save Query", isPresented: Binding(get: { savingName != nil }, set: { if !$0 { savingName = nil } })) {
             TextField("Name", text: Binding(get: { savingName ?? "" }, set: { savingName = $0 }))
             Button("Save") {
@@ -50,10 +51,6 @@ struct QueryTabView: View {
             }
             Button("Cancel", role: .cancel) { savingName = nil }
         }
-    }
-
-    private var completionWords: [String] {
-        session.tables.map(\.name)
     }
 
     private var toolbar: some View {
@@ -72,8 +69,16 @@ struct QueryTabView: View {
                 .disabled(!tab.running)
                 .help("⌘.")
             ProgressView().controlSize(.small).tint(theme.accent)
-                .opacity(tab.running ? 1 : 0)
+                .opacity(tab.running || tab.explaining ? 1 : 0)
+            QueryContextPicker(session: session)
             Spacer()
+            Button { ExplainAction.run(tab, analyze: false) } label: {
+                Label("Explain", systemImage: "point.3.connected.trianglepath.dotted")
+            }
+            .disabled(tab.running || tab.explaining || !tab.canExplain)
+            .help(tab.canExplain
+                ? "⌘E — the execution plan of the statement under the caret (⌥⌘E to analyze)"
+                : "Execution plans are not supported for \(session.engine.uiName) yet")
             ThemedMenu {
                 Section("Timeout") {
                     ForEach(QueryLimits.timeoutChoices, id: \.self) { seconds in
@@ -190,8 +195,8 @@ struct QueryTabView: View {
                         if result.rows.isEmpty { Text("No rows").foregroundStyle(theme.textMuted) }
                     }
                 HStack {
-                    if let total = outcome.truncatedFrom {
-                        Text("Showing first \(result.rowCount.formatted()) of \(total.formatted()) rows · \(result.executionTimeMs) ms")
+                    if outcome.truncatedFrom != nil {
+                        Text("Showing first \(result.rowCount.formatted()) rows (row cap reached) · \(result.executionTimeMs) ms")
                             .foregroundStyle(theme.danger)
                         Text("Raise the row cap in Limits and re-run to see more.")
                     } else {

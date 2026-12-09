@@ -21,6 +21,11 @@ struct MySQLRawResult {
     var status: MySQLProtocol.StatusFlags = []
     /// Whether any result set (even one with zero rows) came back.
     var hasResultSet = false
+    /// The row cap was reached; rows past it were dropped unread.
+    var truncated = false
+    /// The server aborted the statement (after the cap, `KILL QUERY`), so
+    /// `status` was never delivered.
+    var interrupted = false
 }
 
 enum MySQLWire {
@@ -73,6 +78,13 @@ enum MySQLWire {
         return error.errorCode.rawValue == 1317 ? .query("Query cancelled") : .query(message)
     }
 
+    /// Whether an ERR packet is ER_QUERY_INTERRUPTED (1317).
+    static func isQueryInterrupted(_ packet: MySQLPacket, _ capabilities: MySQLProtocol.CapabilityFlags) -> Bool {
+        var copy = packet
+        let error = try? copy.decode(MySQLProtocol.ERR_Packet.self, capabilities: capabilities)
+        return error?.errorCode.rawValue == 1317
+    }
+
     static func packet(_ build: (inout ByteBuffer) -> Void) -> MySQLPacket {
         var buffer = ByteBufferAllocator().buffer(capacity: 64)
         build(&buffer)
@@ -99,8 +111,21 @@ final class MySQLTextQuery: MySQLCommand, @unchecked Sendable {
     private var capturing = true
     private var columnCount = 0
     private(set) var result = MySQLRawResult(format: .text)
+    private let maxRows: Int?
+    private let onTruncate: (@Sendable () -> Void)?
 
-    init(sql: String) { self.sql = sql }
+    /// - Parameters:
+    ///   - maxRows: keep at most this many rows of the first result set; the
+    ///     rest are skipped undecoded.
+    ///   - onTruncate: called once, on the event loop, when a row past the cap
+    ///     arrives — the driver uses it to `KILL QUERY` so the server stops
+    ///     producing rows. The resulting 1317 error then ends the command
+    ///     successfully.
+    init(sql: String, maxRows: Int? = nil, onTruncate: (@Sendable () -> Void)? = nil) {
+        self.sql = sql
+        self.maxRows = maxRows
+        self.onTruncate = onTruncate
+    }
 
     func activate(capabilities: MySQLProtocol.CapabilityFlags) throws -> MySQLCommandState {
         MySQLCommandState(response: [MySQLWire.packet {
@@ -112,6 +137,11 @@ final class MySQLTextQuery: MySQLCommand, @unchecked Sendable {
     func handle(packet: inout MySQLPacket, capabilities: MySQLProtocol.CapabilityFlags) throws -> MySQLCommandState {
         if packet.isError {
             state = .done
+            if result.truncated, MySQLWire.isQueryInterrupted(packet, capabilities) {
+                result.interrupted = true
+                result.hasResultSet = true
+                return MySQLCommandState(done: true)
+            }
             throw MySQLWire.serverError(&packet, capabilities)
         }
         switch state {
@@ -140,8 +170,15 @@ final class MySQLTextQuery: MySQLCommand, @unchecked Sendable {
                 return finish(ok.status)
             }
             if capturing {
-                let row = try MySQLProtocol.TextResultSetRow.decode(from: &packet, columnCount: columnCount)
-                result.rows.append(row.values)
+                if let maxRows, result.rows.count >= maxRows {
+                    if !result.truncated {
+                        result.truncated = true
+                        onTruncate?()
+                    }
+                } else {
+                    let row = try MySQLProtocol.TextResultSetRow.decode(from: &packet, columnCount: columnCount)
+                    result.rows.append(row.values)
+                }
             }
         case .done:
             throw DBKonnError.driver("Unexpected packet from the MySQL server")
@@ -187,9 +224,15 @@ final class MySQLPreparedQuery: MySQLCommand, @unchecked Sendable {
     private var deferredError: DBKonnError?
     private(set) var result = MySQLRawResult(format: .binary)
 
-    init(sql: String, binds: [RowValue]) {
+    private let maxRows: Int?
+    private let onTruncate: (@Sendable () -> Void)?
+
+    /// `maxRows` and `onTruncate` work as in ``MySQLTextQuery``.
+    init(sql: String, binds: [RowValue], maxRows: Int? = nil, onTruncate: (@Sendable () -> Void)? = nil) {
         self.sql = sql
         self.binds = binds
+        self.maxRows = maxRows
+        self.onTruncate = onTruncate
     }
 
     func activate(capabilities: MySQLProtocol.CapabilityFlags) throws -> MySQLCommandState {
@@ -201,6 +244,11 @@ final class MySQLPreparedQuery: MySQLCommand, @unchecked Sendable {
 
     func handle(packet: inout MySQLPacket, capabilities: MySQLProtocol.CapabilityFlags) throws -> MySQLCommandState {
         if packet.isError {
+            if result.truncated, MySQLWire.isQueryInterrupted(packet, capabilities) {
+                result.interrupted = true
+                result.hasResultSet = true
+                return close(error: nil)
+            }
             return fail(MySQLWire.serverError(&packet, capabilities))
         }
         switch state {
@@ -255,8 +303,15 @@ final class MySQLPreparedQuery: MySQLCommand, @unchecked Sendable {
                 capturing = false
                 return finish(ok.status)
             }
-            let row = try Self.decodeBinaryRow(&packet.payload, columns: currentColumns)
-            if capturing { result.rows.append(row) }
+            if capturing, let maxRows, result.rows.count >= maxRows {
+                if !result.truncated {
+                    result.truncated = true
+                    onTruncate?()
+                }
+            } else {
+                let row = try Self.decodeBinaryRow(&packet.payload, columns: currentColumns)
+                if capturing { result.rows.append(row) }
+            }
         case .done:
             throw DBKonnError.driver("Unexpected packet from the MySQL server")
         }

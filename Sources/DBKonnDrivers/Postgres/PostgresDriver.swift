@@ -75,6 +75,10 @@ public actor PostgresDriver: DatabaseConnection {
     // MARK: - Execution
 
     public func execute(sql: String, binds: [RowValue]) async throws -> QueryResult {
+        try await execute(sql: sql, binds: binds, maxRows: nil)
+    }
+
+    public func execute(sql: String, binds: [RowValue], maxRows: Int?) async throws -> QueryResult {
         guard !closed else { throw DBKonnError.connection("The Postgres connection is closed") }
         guard !connection.isClosed else { throw DBKonnError.connectionLostBeforeSending }
         var bindings = PostgresBindings(capacity: binds.count)
@@ -91,7 +95,8 @@ public actor PostgresDriver: DatabaseConnection {
         let start = clock.now
         do {
             return try await withTaskCancellationHandler {
-                try await run(query, returnsRows: StatementClassifier.statementReturnsRows(sql), start: start, clock: clock)
+                try await run(query, returnsRows: StatementClassifier.statementReturnsRows(sql),
+                    maxRows: maxRows.flatMap { $0 > 0 ? $0 : nil }, start: start, clock: clock)
             } onCancel: {
                 Task { await self.cancelRunningQuery() }
             }
@@ -101,19 +106,35 @@ public actor PostgresDriver: DatabaseConnection {
     }
 
     private func run(
-        _ query: PostgresQuery, returnsRows: Bool, start: ContinuousClock.Instant, clock: ContinuousClock
+        _ query: PostgresQuery, returnsRows: Bool, maxRows: Int?,
+        start: ContinuousClock.Instant, clock: ContinuousClock
     ) async throws -> QueryResult {
         if returnsRows {
             // The async sequence carries column metadata even for zero rows.
             let sequence = try await connection.query(query, logger: logger)
             var rows: [[RowValue]] = []
+            var truncated = false
             for try await row in sequence {
+                // One row past the cap proves there is more.
+                if let maxRows, rows.count >= maxRows {
+                    truncated = true
+                    break
+                }
                 rows.append(row.map { PostgresValueDecoder.decode($0.bytes, oid: $0.dataType.rawValue) })
+            }
+            if truncated, !transactionOpen {
+                // Leaving the loop makes PostgresNIO discard the remaining
+                // rows (the connection stays usable), but the server would
+                // still produce and send all of them. Ask it to stop. Not in
+                // a transaction: a cancelled statement there would leave the
+                // transaction aborted. Awaited, so the cancel cannot land on
+                // the next statement.
+                await cancelRunningQuery()
             }
             let columns = await columnInfo(sequence.columns.map { ($0.name, $0.dataType) })
             return QueryResult(
                 columns: columns, rows: rows, rowCount: rows.count,
-                executionTimeMs: (clock.now - start).millisecondsUInt64)
+                executionTimeMs: (clock.now - start).millisecondsUInt64, truncated: truncated)
         }
 
         // The future-based API is the one that exposes the command tag, and
@@ -400,18 +421,18 @@ public actor PostgresDriver: DatabaseConnection {
                 WHERE n.nspname = $1 AND t.tgname = $2 AND NOT t.tgisinternal LIMIT 1
                 """, [.text(schema), .text(name)], missing: "No trigger named \(name)")
         case .table:
-            return try await tableDDL(schema: schema, name: name)
+            return try await tableDDL(schema: schema, name: name, foreign: false)
         case .foreignTable:
-            throw DBKonnError.unsupported(
-                "Postgres DDL reconstruction is not supported for '\(kind.rawValue)' objects")
+            return try await tableDDL(schema: schema, name: name, foreign: true)
         }
     }
 
-    /// `CREATE TABLE` plus indexes and comments, rebuilt from the catalogs.
-    private func tableDDL(schema: String, name: String) async throws -> String {
+    /// `CREATE TABLE` (or `CREATE FOREIGN TABLE … SERVER …`) plus indexes and
+    /// comments, rebuilt from the catalogs.
+    private func tableDDL(schema: String, name: String, foreign: Bool) async throws -> String {
         let binds: [RowValue] = [.text(schema), .text(name)]
         let tableFilter = """
-            c.relname = $2 AND n.nspname = $1 AND c.relkind IN ('r', 'p')
+            c.relname = $2 AND n.nspname = $1 AND c.relkind \(foreign ? "= 'f'" : "IN ('r', 'p')")
             """
         let join = """
             FROM pg_catalog.pg_class c
@@ -453,21 +474,64 @@ public actor PostgresDriver: DatabaseConnection {
                 ORDER BY i.indexrelid::regclass::text
                 """, binds: binds)
 
+        var foreignTable: PostgresDDLBuilder.ForeignTable?
+        var columnOptions: [String: [PostgresDDLBuilder.Option]] = [:]
+        if foreign {
+            let server = try await execute(
+                sql: """
+                    SELECT s.srvname
+                    \(join)
+                    JOIN pg_catalog.pg_foreign_table ft ON ft.ftrelid = c.oid
+                    JOIN pg_catalog.pg_foreign_server s ON s.oid = ft.ftserver
+                    WHERE \(tableFilter)
+                    """, binds: binds)
+            guard let serverName = server.rows.first?.first?.textValue else {
+                throw DBKonnError.query("No foreign table named \(name)")
+            }
+            let tableOptions = try await execute(
+                sql: """
+                    SELECT o.option_name, o.option_value
+                    \(join)
+                    JOIN pg_catalog.pg_foreign_table ft ON ft.ftrelid = c.oid
+                    CROSS JOIN LATERAL pg_catalog.pg_options_to_table(ft.ftoptions) o
+                    WHERE \(tableFilter) ORDER BY o.option_name
+                    """, binds: binds)
+            foreignTable = PostgresDDLBuilder.ForeignTable(
+                server: serverName,
+                options: tableOptions.rows.map {
+                    .init(name: $0[0].textValue ?? "", value: $0[1].textValue ?? "")
+                })
+            let perColumn = try await execute(
+                sql: """
+                    SELECT a.attname, o.option_name, o.option_value
+                    \(join)
+                    JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                    CROSS JOIN LATERAL pg_catalog.pg_options_to_table(a.attfdwoptions) o
+                    WHERE \(tableFilter) ORDER BY a.attnum, o.option_name
+                    """, binds: binds)
+            for row in perColumn.rows {
+                columnOptions[row[0].textValue ?? "", default: []].append(
+                    .init(name: row[1].textValue ?? "", value: row[2].textValue ?? ""))
+            }
+        }
+
         let table = PostgresDDLBuilder.Table(
             schema: schema, name: name,
             columns: columnRows.rows.map {
-                PostgresDDLBuilder.Column(
-                    name: $0[0].textValue ?? "", type: $0[1].textValue ?? "",
+                let columnName = $0[0].textValue ?? ""
+                return PostgresDDLBuilder.Column(
+                    name: columnName, type: $0[1].textValue ?? "",
                     notNull: $0[2] == .bool(true) || $0[2].textValue == "t",
                     defaultExpr: $0[3].textValue, identity: $0[4].textValue ?? "",
-                    generated: $0[5].textValue ?? "", comment: $0[6].textValue)
+                    generated: $0[5].textValue ?? "", comment: $0[6].textValue,
+                    options: columnOptions[columnName] ?? [])
             },
             constraints: constraintRows.rows.map {
                 PostgresDDLBuilder.Constraint(
                     name: $0[0].textValue ?? "", kind: $0[1].textValue ?? "", definition: $0[2].textValue ?? "")
             },
             indexes: indexRows.rows.compactMap { $0[0].textValue },
-            comment: head[0].textValue, partitionKey: head[1].textValue)
+            comment: head[0].textValue, partitionKey: head[1].textValue, foreign: foreignTable)
         return PostgresDDLBuilder.build(table)
     }
 

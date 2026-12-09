@@ -132,6 +132,10 @@ public actor MSSQLDriver: DatabaseConnection {
     // MARK: - Execution
 
     public func execute(sql: String, binds: [RowValue]) async throws -> QueryResult {
+        try await execute(sql: sql, binds: binds, maxRows: nil)
+    }
+
+    public func execute(sql: String, binds: [RowValue], maxRows: Int?) async throws -> QueryResult {
         guard !closed else { throw DBKonnError.connection("The SQL Server connection is closed") }
         guard !connection.isClosed else { throw DBKonnError.connectionLostBeforeSending }
         var bindings = TDSBindings()
@@ -142,6 +146,9 @@ public actor MSSQLDriver: DatabaseConnection {
 
         let clock = ContinuousClock()
         let start = clock.now
+        if let maxRows, maxRows > 0, Self.isPlainSelect(sql) {
+            return try await streamed(query, maxRows: maxRows, start: start, clock: clock)
+        }
         let result: TDSQueryResult
         do {
             result = try await withTaskCancellationHandler {
@@ -167,6 +174,53 @@ public actor MSSQLDriver: DatabaseConnection {
         }
         let rows = set.rows.map { $0.values.map(MSSQLValueDecoder.decode) }
         return QueryResult(columns: columns, rows: rows, rowCount: rows.count, executionTimeMs: elapsed)
+    }
+
+    /// A plain `SELECT` (not `SELECT … INTO`) is the only shape read through
+    /// the row stream: it has exactly one result set and no affected-row
+    /// count to lose. Everything else takes the buffered path.
+    static func isPlainSelect(_ sql: String) -> Bool {
+        let lower = StatementClassifier.stripLeadingNoise(sql).lowercased()
+        guard lower.prefix(while: { $0.isLetter }) == "select" else { return false }
+        return !lower.split(whereSeparator: { !($0.isLetter || $0 == "_") }).contains("into")
+    }
+
+    /// Reads the first result set row by row and stops at `maxRows`. Leaving
+    /// the loop makes TDSNIO send an attention packet, so the server stops
+    /// producing rows and the connection stays usable. A result with no rows
+    /// carries no column metadata on this path.
+    private func streamed(
+        _ query: TDSQuery, maxRows: Int, start: ContinuousClock.Instant, clock: ContinuousClock
+    ) async throws -> QueryResult {
+        var columns: [ColumnInfo] = []
+        var rows: [[RowValue]] = []
+        var truncated = false
+        do {
+            try await withTaskCancellationHandler {
+                let sequence = try await connection.query(query)
+                for try await row in sequence {
+                    if rows.count >= maxRows {
+                        truncated = true
+                        break
+                    }
+                    if columns.isEmpty {
+                        columns = row.columns.map {
+                            ColumnInfo(
+                                name: $0.name, dataType: MSSQLValueDecoder.typeName($0), nullable: true,
+                                isPrimaryKey: false)
+                        }
+                    }
+                    rows.append(row.values.map(MSSQLValueDecoder.decode))
+                }
+            } onCancel: {
+                Task { await self.cancelRunningQuery() }
+            }
+        } catch {
+            throw Self.queryError(error)
+        }
+        return QueryResult(
+            columns: columns, rows: rows, rowCount: rows.count,
+            executionTimeMs: (clock.now - start).millisecondsUInt64, truncated: truncated)
     }
 
     private static func tdsData(_ value: RowValue) -> TDSData {

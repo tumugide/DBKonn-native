@@ -176,6 +176,12 @@ public actor ResilientConnection: DatabaseConnection, KeepAlive {
         }
     }
 
+    public func execute(sql: String, binds: [RowValue], maxRows: Int?) async throws -> QueryResult {
+        try await run(Self.isReadOnly(sql) ? .always : .ifUnsent) {
+            try await $0.execute(sql: sql, binds: binds, maxRows: maxRows)
+        }
+    }
+
     public func objectDDL(schema: String?, name: String, kind: ObjectKind) async throws -> String {
         try await run(.always) { try await $0.objectDDL(schema: schema, name: name, kind: kind) }
     }

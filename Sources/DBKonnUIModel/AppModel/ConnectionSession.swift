@@ -150,7 +150,12 @@ public final class ConnectionSession: Identifiable {
         }
     }
 
+    /// - Throws: `CancellationError` when the connection is marked as
+    ///   production and the person declines the confirmation.
     public func createDatabase(_ name: String) async throws {
+        guard await confirmChange(
+            "Create database \(name)", detail: "A new database named \(name) will be created.", action: "Create")
+        else { throw CancellationError() }
         let connection = self.connection
         try await connection.createDatabase(name)
         await refreshSchema()

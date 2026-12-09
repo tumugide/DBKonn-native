@@ -435,7 +435,9 @@ public final class TableTab: Identifiable {
         }
     }
 
-    /// Apply one structure change and refresh the column list.
+    /// Apply one structure change and refresh the column list. On a production
+    /// connection the person confirms first; declining throws
+    /// `CancellationError`.
     public func alter(_ request: AlterRequest) async throws -> String {
         guard let connection = session?.connection else { return "" }
         // Staged edits are keyed by column position, which a structure
@@ -444,6 +446,13 @@ public final class TableTab: Identifiable {
             throw DBKonnError.query("Save or discard the unsaved row changes before changing the structure.")
         }
         let (schema, name) = (self.schema, self.name)
+        if let session, session.config.confirmWrites {
+            // The SQL that is about to run, so the confirmation is concrete.
+            let preview = try AlterBuilder.buildAlterSQL(engine: engine, schema: schema, table: name, request: request)
+            guard await session.confirmChange(
+                "Change the structure of \(name)", detail: preview, action: "Change")
+            else { throw CancellationError() }
+        }
         let sql = try await connection.alterTable(schema: schema, table: name, request)
         session?.recordHistory(sql)
         columns = []

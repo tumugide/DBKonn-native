@@ -1,5 +1,6 @@
 import AppKit
 import DBKonnCore
+import DBKonnUIModel
 import SwiftUI
 
 /// The SQL editor: an `NSTextView` highlighted by the same tokenizer the
@@ -11,14 +12,28 @@ struct SQLEditor: NSViewRepresentable {
     var dialect: DbEngine
     var error: SQLParseError?
     var theme: Theme
-    /// Words offered by completion: table and column names.
-    var completions: [String]
+    /// Schema-aware completion: tables, columns, functions and keywords.
+    var completion: SchemaCompletionSource
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
     func makeNSView(context: Context) -> NSScrollView {
-        let scroll = NSTextView.scrollableTextView()
-        let textView = scroll.documentView as! NSTextView
+        // `NSTextView.scrollableTextView()` with our subclass as the document.
+        let scroll = NSScrollView()
+        scroll.hasVerticalScroller = true
+        scroll.hasHorizontalScroller = false
+        scroll.autohidesScrollers = true
+        scroll.borderType = .noBorder
+        let textView = CompletionTextView(frame: NSRect(x: 0, y: 0, width: 400, height: 200))
+        textView.minSize = NSSize(width: 0, height: 0)
+        textView.maxSize = NSSize(width: CGFloat.greatestFiniteMagnitude, height: CGFloat.greatestFiniteMagnitude)
+        textView.isVerticallyResizable = true
+        textView.isHorizontallyResizable = false
+        textView.autoresizingMask = [.width]
+        textView.textContainer?.containerSize = NSSize(width: 400, height: CGFloat.greatestFiniteMagnitude)
+        textView.textContainer?.widthTracksTextView = true
+        scroll.documentView = textView
+        textView.completion = context.coordinator.completion
         textView.delegate = context.coordinator
         textView.isRichText = false
         textView.allowsUndo = true
@@ -32,6 +47,7 @@ struct SQLEditor: NSViewRepresentable {
         textView.textContainerInset = NSSize(width: 6, height: 8)
         textView.string = text
         context.coordinator.textView = textView
+        context.coordinator.completion.textView = textView
         context.coordinator.applyTheme()
         context.coordinator.highlight()
         return scroll
@@ -42,6 +58,8 @@ struct SQLEditor: NSViewRepresentable {
         let previousTheme = coordinator.parent.theme.id
         let previousError = coordinator.parent.error
         coordinator.parent = self
+        coordinator.completion.theme = theme
+        if coordinator.completion.source !== completion { coordinator.completion.source = completion }
         guard let textView = coordinator.textView else { return }
         if textView.string != text {
             textView.string = text
@@ -57,7 +75,12 @@ struct SQLEditor: NSViewRepresentable {
         var parent: SQLEditor
         weak var textView: NSTextView?
 
-        init(_ parent: SQLEditor) { self.parent = parent }
+        let completion: CompletionController
+
+        init(_ parent: SQLEditor) {
+            self.parent = parent
+            completion = CompletionController(source: parent.completion, theme: parent.theme)
+        }
 
         func applyTheme() {
             guard let textView else { return }
@@ -72,11 +95,13 @@ struct SQLEditor: NSViewRepresentable {
             guard let textView else { return }
             parent.text = textView.string
             highlight()
+            completion.textChanged()
         }
 
         func textViewDidChangeSelection(_ notification: Notification) {
             guard let textView else { return }
             let range = textView.selectedRange()
+            completion.selectionChanged()
             DispatchQueue.main.async { self.parent.selection = range }
         }
 
@@ -128,38 +153,6 @@ struct SQLEditor: NSViewRepresentable {
                 }
             }
             storage.endEditing()
-        }
-
-        // ⌥⎋ / F5 completion: keywords plus the session's table and column names.
-        func textView(
-            _ textView: NSTextView, completions words: [String], forPartialWordRange charRange: NSRange,
-            indexOfSelectedItem index: UnsafeMutablePointer<Int>?
-        ) -> [String] {
-            let partial = (textView.string as NSString).substring(with: charRange).lowercased()
-            guard !partial.isEmpty else { return [] }
-            let keywords = SQLCompletion.keywords(for: parent.dialect)
-            let candidates = Set(parent.completions + keywords)
-            return candidates.filter { $0.lowercased().hasPrefix(partial) && $0.lowercased() != partial }
-                .sorted { $0.count == $1.count ? $0 < $1 : $0.count < $1.count }
-        }
-    }
-}
-
-enum SQLCompletion {
-    static func keywords(for dialect: DbEngine) -> [String] {
-        let common = [
-            "SELECT", "FROM", "WHERE", "GROUP BY", "ORDER BY", "HAVING", "LIMIT", "OFFSET", "JOIN",
-            "LEFT JOIN", "INNER JOIN", "ON", "AND", "OR", "NOT", "NULL", "IS NULL", "IS NOT NULL",
-            "INSERT INTO", "VALUES", "UPDATE", "SET", "DELETE FROM", "CREATE TABLE", "ALTER TABLE",
-            "DROP TABLE", "DISTINCT", "COUNT", "SUM", "AVG", "MIN", "MAX", "AS", "IN", "LIKE",
-            "BETWEEN", "CASE", "WHEN", "THEN", "ELSE", "END", "UNION", "EXISTS", "WITH", "BEGIN",
-            "COMMIT", "ROLLBACK",
-        ]
-        switch dialect {
-        case .postgres: return common + ["ILIKE", "RETURNING", "COALESCE", "NOW()", "::"]
-        case .mysql: return common + ["SHOW TABLES", "DESCRIBE", "IFNULL", "NOW()"]
-        case .sqlite: return common + ["PRAGMA", "IFNULL", "CURRENT_TIMESTAMP"]
-        case .mssql: return common + ["TOP", "ISNULL", "GETDATE()", "SYSDATETIME()"]
         }
     }
 }

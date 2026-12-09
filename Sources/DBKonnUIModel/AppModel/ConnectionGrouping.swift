@@ -37,6 +37,23 @@ public enum ConnectionGrouping {
         return (ungrouped.isEmpty ? [] : [Section(name: nil, connections: ungrouped)]) + groups
     }
 
+    /// `config` moved into `group` (`nil` = ungrouped), or `nil` when it is
+    /// already there (names compare as stored, after trimming).
+    public static func moving(_ config: ConnectionConfig, to group: String?) -> ConnectionConfig? {
+        let target = normalized(group)
+        guard target != normalized(config.group) else { return nil }
+        var updated = config
+        updated.group = target
+        return updated
+    }
+
+    /// Drag payload for a connection dragged onto a group header.
+    public static let dragPrefix = "dbkonn-connection:"
+    public static func dragPayload(for config: ConnectionConfig) -> String { dragPrefix + config.id }
+    public static func connectionID(fromDragPayload payload: String) -> String? {
+        payload.hasPrefix(dragPrefix) ? String(payload.dropFirst(dragPrefix.count)) : nil
+    }
+
     /// Connections in sidebar order, for the compact avatar strip.
     public static func flattened(_ configs: [ConnectionConfig]) -> [ConnectionConfig] {
         sections(configs).flatMap(\.connections)

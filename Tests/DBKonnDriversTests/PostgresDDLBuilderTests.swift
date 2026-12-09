@@ -53,4 +53,42 @@ struct PostgresDDLBuilderTests {
             ) PARTITION BY RANGE (a);
             """)
     }
+
+    @Test("foreign table with server, table and column options")
+    func foreignTable() {
+        let table = B.Table(
+            schema: "public", name: "remote_users",
+            columns: [
+                .init(name: "id", type: "integer", notNull: true, defaultExpr: nil, identity: "", generated: "", comment: nil,
+                      options: [.init(name: "column_name", value: "user_id")]),
+                .init(name: "name", type: "text", notNull: false, defaultExpr: nil, identity: "", generated: "", comment: nil),
+            ],
+            constraints: [.init(name: "name_check", kind: "c", definition: "CHECK (name <> ''::text)")],
+            indexes: [], comment: "Mirror of users", partitionKey: nil,
+            foreign: .init(server: "remote srv", options: [
+                .init(name: "schema_name", value: "public"), .init(name: "table_name", value: "o'users"),
+            ]))
+        #expect(B.build(table) == """
+            CREATE FOREIGN TABLE "public"."remote_users" (
+                "id" integer OPTIONS (column_name 'user_id') NOT NULL,
+                "name" text,
+                CONSTRAINT "name_check" CHECK (name <> ''::text)
+            ) SERVER "remote srv" OPTIONS (schema_name 'public', table_name 'o''users');
+
+            COMMENT ON TABLE "public"."remote_users" IS 'Mirror of users';
+            """)
+    }
+
+    @Test("foreign table without options")
+    func foreignTableBare() {
+        let table = B.Table(
+            schema: "s", name: "t",
+            columns: [.init(name: "a", type: "integer", notNull: false, defaultExpr: nil, identity: "", generated: "", comment: nil)],
+            constraints: [], indexes: [], comment: nil, partitionKey: nil, foreign: .init(server: "fs"))
+        #expect(B.build(table) == """
+            CREATE FOREIGN TABLE "s"."t" (
+                "a" integer
+            ) SERVER "fs";
+            """)
+    }
 }

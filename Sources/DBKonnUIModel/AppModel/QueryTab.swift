@@ -31,6 +31,19 @@ public struct StatementOutcome: Identifiable, Sendable {
 
 struct QueryTimedOut: Error { let seconds: Int }
 
+/// The result of an Explain: a parsed plan, or why there is none.
+public struct ExplainOutcome: Identifiable, Sendable {
+    public nonisolated let id = UUID()
+    public let sql: String
+    public let engine: DbEngine
+    public let analyze: Bool
+    public let plan: QueryPlan?
+    public let error: String?
+    public let elapsedMs: Int
+    /// Something the person should know about how the plan was obtained.
+    public let note: String?
+}
+
 /// A SQL editor tab.
 @MainActor @Observable
 public final class QueryTab: Identifiable {
@@ -47,6 +60,14 @@ public final class QueryTab: Identifiable {
     /// The editor's selection (UTF-16), kept so menu commands can act on it.
     public var selection = NSRange(location: 0, length: 0)
 
+    /// The plan from the last Explain; shown while ``showingPlan``.
+    public private(set) var explainOutcome: ExplainOutcome?
+    public var showingPlan = false
+    public private(set) var explaining = false
+
+    /// Schema-aware completion for this editor. Nil only if the session is gone.
+    @ObservationIgnored public let completion: SchemaCompletionSource
+
     @ObservationIgnored private weak var session: ConnectionSession?
     @ObservationIgnored private var task: Task<Void, Never>?
 
@@ -54,6 +75,7 @@ public final class QueryTab: Identifiable {
         self.session = session
         self.title = title
         self.sql = sql
+        self.completion = SchemaCompletionSource(session: session)
         validate()
     }
 
@@ -107,6 +129,7 @@ public final class QueryTab: Identifiable {
         outcomes = []
         session.setStatus("Running…")
         let (timeout, rowCap) = (QueryLimits.timeoutSeconds, QueryLimits.rowCap)
+        let maxRows = rowCap > 0 ? rowCap : nil  // drivers stop reading at the cap
         let changing = statements.filter(StatementClassifier.changesData)
         task = Task { [weak self] in
             if !changing.isEmpty {
@@ -122,6 +145,7 @@ public final class QueryTab: Identifiable {
                     return
                 }
             }
+            await session.applyQueryContext()
             for statement in statements {
                 if Task.isCancelled { break }
                 let outcome: StatementOutcome
@@ -130,9 +154,9 @@ public final class QueryTab: Identifiable {
                     if timeout > 0 {
                         raw = try await Deadline.run(
                             .seconds(timeout), onTimeout: QueryTimedOut(seconds: timeout)
-                        ) { try await connection.execute(sql: statement) }
+                        ) { try await connection.execute(sql: statement, binds: [], maxRows: maxRows) }
                     } else {
-                        raw = try await connection.execute(sql: statement)
+                        raw = try await connection.execute(sql: statement, binds: [], maxRows: maxRows)
                     }
                     let (result, total) = QueryLimits.capped(raw, cap: rowCap)
                     outcome = StatementOutcome(sql: statement, result: result, error: nil, truncatedFrom: total)
@@ -155,6 +179,7 @@ public final class QueryTab: Identifiable {
             await session.syncTransactionState()
             // DDL may have changed the schema tree.
             if statements.contains(where: { !StatementClassifier.statementReturnsRows($0) }) {
+                completion.invalidate()
                 await session.refreshTables()
             }
         }
@@ -169,5 +194,136 @@ public final class QueryTab: Identifiable {
     /// driver, which asks the server to abandon it.
     public func cancel() {
         task?.cancel()
+    }
+
+    // MARK: - Explain
+
+    /// The statement Explain acts on: the selection, else the statement under
+    /// the caret.
+    public func explainTarget() -> String? {
+        let length = (sql as NSString).length
+        if selection.length > 0, NSMaxRange(selection) <= length {
+            let text = (sql as NSString).substring(with: selection)
+            return SQLStatementSplitter.split(text, dialect: engine).first?.text
+        }
+        return SQLStatementSplitter.statement(containing: selection.location, in: sql, dialect: engine)?.text
+    }
+
+    public var canExplain: Bool { ExplainRequest.supportsExplain(engine) }
+
+    /// Show the execution plan of the statement under the caret.
+    ///
+    /// With `analyze` the statement is *executed* (Postgres, MySQL). A data
+    /// change is wrapped in a transaction that is rolled back afterwards, and
+    /// confirmed first: through the connection's production guard when it has
+    /// one, else through `acknowledge`.
+    public func explain(analyze: Bool, acknowledge: (@MainActor (String) async -> Bool)? = nil) {
+        guard !running, !explaining, let session else { return }
+        let engine = self.engine
+        func fail(_ message: String) {
+            explainOutcome = ExplainOutcome(
+                sql: "", engine: engine, analyze: analyze, plan: nil, error: message, elapsedMs: 0, note: nil)
+            showingPlan = true
+        }
+        guard let statement = explainTarget() else {
+            session.report("Put the caret inside a statement to explain it.")
+            return
+        }
+        let request: ExplainRequest
+        do {
+            request = try ExplainRequest.build(
+                engine: engine, statement: statement, analyze: analyze && ExplainRequest.supportsAnalyze(engine))
+        } catch {
+            fail(error.userMessage)
+            return
+        }
+
+        let connection = session.connection
+        let timeout = QueryLimits.timeoutSeconds
+        let changes = request.executes && StatementClassifier.changesData(statement)
+        explaining = true
+        session.setStatus("Explaining…")
+        task = Task { [weak self] in
+            if changes {
+                let trimmed = statement.trimmingCharacters(in: .whitespacesAndNewlines)
+                let preview = trimmed.count > 240 ? String(trimmed.prefix(240)) + "…" : trimmed
+                let warning = "Analyze runs this statement for real. DBKonn rolls the change back afterwards."
+                let go: Bool
+                if session.config.confirmWrites {
+                    go = await session.confirmChange(
+                        "Explain Analyze (executes the statement)", detail: warning + "\n\n" + preview, action: "Run")
+                } else {
+                    go = await acknowledge?(warning + "\n\n" + preview) ?? false
+                }
+                if !go {
+                    self?.explaining = false
+                    session.setStatus("Cancelled")
+                    return
+                }
+            }
+            await session.applyQueryContext()
+
+            var rollback = false
+            var note: String?
+            if changes {
+                if await connection.isInTransaction {
+                    note = "Ran inside your open transaction. Roll it back to undo the statement's changes."
+                } else {
+                    do {
+                        try await connection.beginTransaction()
+                        rollback = true
+                    } catch {
+                        self?.explaining = false
+                        session.setStatus("Explain failed")
+                        self?.finishExplain(ExplainOutcome(
+                            sql: statement, engine: engine, analyze: true, plan: nil,
+                            error: "Could not open a transaction to protect the data: \(error.userMessage)",
+                            elapsedMs: 0, note: nil))
+                        return
+                    }
+                }
+            }
+
+            let clock = ContinuousClock()
+            let start = clock.now
+            var plan: QueryPlan?
+            var failure: String?
+            do {
+                let raw: QueryResult
+                if timeout > 0 {
+                    raw = try await Deadline.run(
+                        .seconds(timeout), onTimeout: QueryTimedOut(seconds: timeout)
+                    ) { try await connection.execute(sql: request.sql) }
+                } else {
+                    raw = try await connection.execute(sql: request.sql)
+                }
+                plan = try PlanParser.parse(raw, format: request.format, analyzed: request.executes)
+            } catch let error as QueryTimedOut {
+                failure = QueryLimits.timeoutMessage(seconds: error.seconds)
+            } catch {
+                failure = error.userMessage
+            }
+            if rollback {
+                do {
+                    try await connection.rollbackTransaction()
+                    note = "The statement was executed; its changes were rolled back."
+                } catch {
+                    note = "The statement was executed and the rollback failed: \(error.userMessage). A transaction may still be open."
+                }
+            }
+            await session.syncTransactionState()
+            guard let self else { return }
+            let elapsed = Int((clock.now - start).millisecondsUInt64)
+            session.setStatus(failure == nil ? "Explained" : "Explain failed")
+            finishExplain(ExplainOutcome(
+                sql: statement, engine: engine, analyze: request.executes, plan: plan, error: failure,
+                elapsedMs: elapsed, note: note))
+        }
+    }
+
+    private func finishExplain(_ outcome: ExplainOutcome) {
+        explaining = false
+        explainOutcome = outcome
+        showingPlan = true
     }
 }

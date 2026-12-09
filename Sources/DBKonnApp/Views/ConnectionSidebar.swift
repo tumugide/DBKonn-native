@@ -26,6 +26,8 @@ struct ConnectionRail: View {
     @ViewState private var collapsedGroups = Set(UserDefaults.standard.stringArray(forKey: ConnectionRail.collapsedKey) ?? [])
     @ViewState private var newGroupFor: ConnectionConfig?
     @ViewState private var newGroupName = ""
+    /// The group header a connection is being dragged over.
+    @ViewState private var dropTargetID: String?
     @FocusState private var searchFocused: Bool
 
     static let collapsedKey = "connectionRail.collapsedGroups"
@@ -41,7 +43,9 @@ struct ConnectionRail: View {
                 LazyVStack(alignment: .leading, spacing: expanded ? 2 : 8) {
                     if expanded {
                         section("Open", open)
-                        ForEach(ConnectionGrouping.sections(saved)) { group in
+                        // Built from every match, open or not, so a group whose
+                        // connections are all open keeps its header.
+                        ForEach(ConnectionGrouping.sections(filtered)) { group in
                             groupSection(group)
                         }
                         if open.isEmpty && saved.isEmpty { emptySearch }
@@ -156,13 +160,18 @@ struct ConnectionRail: View {
         }
     }
 
-    /// A collapsible group. Ungrouped connections show under a plain "Saved"
-    /// header when groups exist, and with no header otherwise. Searching
-    /// expands everything so matches are never hidden.
+    /// A collapsible group. Open connections live in the "Open" section, but a
+    /// group whose connections are all open still shows its header, so the
+    /// group never vanishes (and still takes drops). Ungrouped connections
+    /// show under a plain "Saved" header when groups exist, and with no header
+    /// otherwise. Searching expands everything so matches are never hidden.
+    /// Dropping a connection on a header moves it into that group.
     @ViewBuilder
     private func groupSection(_ group: ConnectionGrouping.Section) -> some View {
+        let rest = group.connections.filter { session(for: $0) == nil }
         if let name = group.name {
             let collapsed = collapsedGroups.contains(group.id) && search.isEmpty
+            let openCount = group.connections.count - rest.count
             Button { toggleGroup(group.id) } label: {
                 HStack(spacing: 4) {
                     Image(systemName: "chevron.right")
@@ -174,26 +183,47 @@ struct ConnectionRail: View {
                         .tracking(0.6)
                         .lineLimit(1)
                     Spacer(minLength: 4)
-                    Text("\(group.connections.count)")
+                    Text(rest.isEmpty ? "all open" : openCount > 0 ? "\(rest.count) + \(openCount) open" : "\(rest.count)")
                         .font(theme.uiFont(10))
                 }
                 .foregroundStyle(theme.textMuted)
                 .padding(.horizontal, 8)
                 .padding(.top, 8)
                 .padding(.bottom, 2)
+                .background(dropTargetID == group.id ? theme.bgHover : .clear, in: RoundedRectangle(cornerRadius: 5))
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
+            .dropDestination(for: String.self) { payloads, _ in
+                dropConnections(payloads, into: name)
+            } isTargeted: { dropTargetID = $0 ? group.id : (dropTargetID == group.id ? nil : dropTargetID) }
             .accessibilityLabel("\(name), \(group.connections.count) connections")
             .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
             .accessibilityAddTraits(.isHeader)
             if !collapsed {
-                ForEach(group.connections) { row($0) }
+                ForEach(rest) { row($0) }
             }
-        } else {
+        } else if !rest.isEmpty {
             let hasGroups = !ConnectionGrouping.groupNames(model.connections).isEmpty
-            if hasGroups { section("Saved", group.connections) } else { ForEach(group.connections) { row($0) } }
+            if hasGroups {
+                section("Saved", rest)
+            } else {
+                ForEach(rest) { row($0) }
+            }
         }
+    }
+
+    /// Moves each dragged connection into `group`; `nil` ungroups.
+    private func dropConnections(_ payloads: [String], into group: String?) -> Bool {
+        var moved = false
+        for payload in payloads {
+            guard let id = ConnectionGrouping.connectionID(fromDragPayload: payload),
+                  let config = model.connections.first(where: { $0.id == id })
+            else { continue }
+            move(config, to: group)
+            moved = true
+        }
+        return moved
     }
 
     private func toggleGroup(_ id: String) {
@@ -204,9 +234,7 @@ struct ConnectionRail: View {
     }
 
     private func move(_ config: ConnectionConfig, to group: String?) {
-        var updated = config
-        updated.group = ConnectionGrouping.normalized(group)
-        guard updated.group != ConnectionGrouping.normalized(config.group) else { return }
+        guard let updated = ConnectionGrouping.moving(config, to: group) else { return }
         Task { try? await model.save(updated, password: nil, sshPassword: nil, sshKeyPassphrase: nil) }
     }
 
@@ -254,6 +282,7 @@ struct ConnectionRail: View {
             .contentShape(RoundedRectangle(cornerRadius: 7))
         }
         .buttonStyle(PressableRowStyle())
+        .draggable(ConnectionGrouping.dragPayload(for: config))
         .onHover { hoveredID = $0 ? config.id : (hoveredID == config.id ? nil : hoveredID) }
         .help("\(config.engine.uiName) · \(config.displayDescription)\(config.ssh.map { " via SSH \($0.host)" } ?? "")")
         .accessibilityLabel(displayName(config))

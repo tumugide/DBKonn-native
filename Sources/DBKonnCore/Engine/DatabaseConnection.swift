@@ -81,6 +81,14 @@ public protocol DatabaseConnection: Actor {
     /// that can run a multi-statement script do so.
     func execute(sql: String, binds: [RowValue]) async throws -> QueryResult
 
+    /// ``execute(sql:binds:)`` that stops reading once `maxRows` rows of the
+    /// result set have arrived and reports ``QueryResult/truncated``. Drivers
+    /// stop the fetch itself (and cancel the rest server-side where the
+    /// protocol allows) instead of buffering everything and trimming. `nil`
+    /// means no cap. The default implementation trims after the fact, for
+    /// conformers that cannot stop early.
+    func execute(sql: String, binds: [RowValue], maxRows: Int?) async throws -> QueryResult
+
     /// The `CREATE …` text for a view, routine, or trigger.
     func objectDDL(schema: String?, name: String, kind: ObjectKind) async throws -> String
 
@@ -103,6 +111,16 @@ public protocol DatabaseConnection: Actor {
 extension DatabaseConnection {
     public func execute(sql: String) async throws -> QueryResult {
         try await execute(sql: sql, binds: [])
+    }
+
+    public func execute(sql: String, binds: [RowValue], maxRows: Int?) async throws -> QueryResult {
+        var result = try await execute(sql: sql, binds: binds)
+        if let maxRows, maxRows > 0, result.rows.count > maxRows {
+            result.rows = Array(result.rows.prefix(maxRows))
+            result.rowCount = maxRows
+            result.truncated = true
+        }
+        return result
     }
 
     /// Apply one structure change and return the SQL that ran, which the UI
