@@ -40,7 +40,7 @@ struct QuickSearchIntegrationTests {
         #expect(try await ids(db, engine: engine, columns: columns, QuickSearch(text: "example")) == [1, 2])
         #expect(try await ids(db, engine: engine, columns: columns, QuickSearch(text: "ANN")) == [1])
         #expect(try await ids(db, engine: engine, columns: columns, QuickSearch(text: "2024")) == [1, 3])
-        #expect(try await ids(db, engine: engine, columns: columns, QuickSearch(text: "42")) == [42])
+        #expect(try await ids(db, engine: engine, columns: columns, QuickSearch(text: "42")) == [])  // the primary key is excluded from the default search
         #expect(try await ids(db, engine: engine, columns: columns, QuickSearch(text: "%_off\\")) == [3])
         #expect(try await ids(db, engine: engine, columns: columns, QuickSearch(text: "_")) == [3])
         #expect(try await ids(db, engine: engine, columns: columns,

@@ -38,6 +38,7 @@ struct ConnectionEditor: View {
                     Picker("Engine", selection: $config.engine) {
                         ForEach(DbEngine.allCases, id: \.self) { Text($0.uiName).tag($0) }
                     }
+                    groupField
                     colorPicker
                     Toggle("Production: ask before changing data", isOn: $config.confirmWrites)
                         .help("Shows a red banner and asks before queries or saved edits that change data or schema.")
@@ -88,6 +89,31 @@ struct ConnectionEditor: View {
     }
 
     // MARK: - Sections
+
+    private var groupField: some View {
+        HStack {
+            TextField("Group", text: Binding(
+                get: { config.group ?? "" },
+                set: { config.group = $0.isEmpty ? nil : $0 }
+            ), prompt: Text("None"))
+            let names = ConnectionGrouping.groupNames(model.connections)
+            if !names.isEmpty {
+                Menu {
+                    Button("None") { config.group = nil }
+                    Divider()
+                    ForEach(names, id: \.self) { name in
+                        Button(name) { config.group = name }
+                    }
+                } label: {
+                    Image(systemName: "folder")
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .help("Choose an existing group")
+                .accessibilityLabel("Existing groups")
+            }
+        }
+    }
 
     private var colorPicker: some View {
         HStack {
@@ -230,6 +256,7 @@ struct ConnectionEditor: View {
             parsed.name = config.name.isEmpty ? (parsed.database ?? parsed.host ?? "") : config.name
             parsed.color = config.color
             parsed.confirmWrites = config.confirmWrites
+            parsed.group = config.group
             if let urlPassword = parsed.password { password = urlPassword }
             parsed.password = nil
             config = parsed

@@ -399,10 +399,76 @@ public actor PostgresDriver: DatabaseConnection {
                 JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
                 WHERE n.nspname = $1 AND t.tgname = $2 AND NOT t.tgisinternal LIMIT 1
                 """, [.text(schema), .text(name)], missing: "No trigger named \(name)")
-        case .table, .foreignTable:
+        case .table:
+            return try await tableDDL(schema: schema, name: name)
+        case .foreignTable:
             throw DBKonnError.unsupported(
                 "Postgres DDL reconstruction is not supported for '\(kind.rawValue)' objects")
         }
+    }
+
+    /// `CREATE TABLE` plus indexes and comments, rebuilt from the catalogs.
+    private func tableDDL(schema: String, name: String) async throws -> String {
+        let binds: [RowValue] = [.text(schema), .text(name)]
+        let tableFilter = """
+            c.relname = $2 AND n.nspname = $1 AND c.relkind IN ('r', 'p')
+            """
+        let join = """
+            FROM pg_catalog.pg_class c
+            JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+            """
+        let header = try await execute(
+            sql: """
+                SELECT obj_description(c.oid, 'pg_class'),
+                       CASE WHEN c.relkind = 'p' THEN pg_get_partkeydef(c.oid) END
+                \(join) WHERE \(tableFilter)
+                """, binds: binds)
+        guard let head = header.rows.first else { throw DBKonnError.query("No table named \(name)") }
+
+        let columnRows = try await execute(
+            sql: """
+                SELECT a.attname, format_type(a.atttypid, a.atttypmod), a.attnotnull,
+                       pg_get_expr(d.adbin, d.adrelid), a.attidentity::text, a.attgenerated::text,
+                       col_description(c.oid, a.attnum)
+                \(join)
+                JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum > 0 AND NOT a.attisdropped
+                LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid = c.oid AND d.adnum = a.attnum
+                WHERE \(tableFilter) ORDER BY a.attnum
+                """, binds: binds)
+        let constraintRows = try await execute(
+            sql: """
+                SELECT k.conname, k.contype::text, pg_get_constraintdef(k.oid, true)
+                \(join)
+                JOIN pg_catalog.pg_constraint k ON k.conrelid = c.oid AND k.contype IN ('p', 'u', 'c', 'f', 'x')
+                WHERE \(tableFilter) ORDER BY k.conname
+                """, binds: binds)
+        let indexRows = try await execute(
+            sql: """
+                SELECT pg_get_indexdef(i.indexrelid)
+                \(join)
+                JOIN pg_catalog.pg_index i ON i.indrelid = c.oid
+                WHERE \(tableFilter)
+                  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint k
+                                  WHERE k.conindid = i.indexrelid AND k.contype IN ('p', 'u', 'x'))
+                ORDER BY i.indexrelid::regclass::text
+                """, binds: binds)
+
+        let table = PostgresDDLBuilder.Table(
+            schema: schema, name: name,
+            columns: columnRows.rows.map {
+                PostgresDDLBuilder.Column(
+                    name: $0[0].textValue ?? "", type: $0[1].textValue ?? "",
+                    notNull: $0[2] == .bool(true) || $0[2].textValue == "t",
+                    defaultExpr: $0[3].textValue, identity: $0[4].textValue ?? "",
+                    generated: $0[5].textValue ?? "", comment: $0[6].textValue)
+            },
+            constraints: constraintRows.rows.map {
+                PostgresDDLBuilder.Constraint(
+                    name: $0[0].textValue ?? "", kind: $0[1].textValue ?? "", definition: $0[2].textValue ?? "")
+            },
+            indexes: indexRows.rows.compactMap { $0[0].textValue },
+            comment: head[0].textValue, partitionKey: head[1].textValue)
+        return PostgresDDLBuilder.build(table)
     }
 
     private func single(_ sql: String, _ binds: [RowValue], missing: String) async throws -> String {

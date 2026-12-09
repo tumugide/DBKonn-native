@@ -10,6 +10,7 @@ struct QueryTabView: View {
     @Environment(\.theme) private var theme
     @ViewState private var gridSelection = IndexSet()
     @ViewState private var savingName: String?
+    @ViewState private var limitsVersion = 0
 
     var body: some View {
         @Bindable var tab = tab
@@ -73,6 +74,29 @@ struct QueryTabView: View {
             ProgressView().controlSize(.small).tint(theme.accent)
                 .opacity(tab.running ? 1 : 0)
             Spacer()
+            ThemedMenu {
+                Section("Timeout") {
+                    ForEach(QueryLimits.timeoutChoices, id: \.self) { seconds in
+                        Button {
+                            QueryLimits.timeoutSeconds = seconds
+                            limitsVersion += 1
+                        } label: {
+                            Text((QueryLimits.timeoutSeconds == seconds ? "✓ " : "") + QueryLimits.label(seconds: seconds))
+                        }
+                    }
+                }
+                Section("Row cap") {
+                    ForEach(QueryLimits.rowCapChoices, id: \.self) { rows in
+                        Button {
+                            QueryLimits.rowCap = rows
+                            limitsVersion += 1
+                        } label: {
+                            Text((QueryLimits.rowCap == rows ? "✓ " : "") + QueryLimits.label(rows: rows))
+                        }
+                    }
+                }
+            } label: { Label("Limits", systemImage: "gauge.with.dots.needle.33percent") }
+                .id(limitsVersion)
             ExportMenu(tab: .query(tab))
             ThemedMenu {
                 let saved = model.savedQueries.filter { $0.connId == session.config.id }
@@ -166,7 +190,13 @@ struct QueryTabView: View {
                         if result.rows.isEmpty { Text("No rows").foregroundStyle(theme.textMuted) }
                     }
                 HStack {
-                    Text("\(result.rowCount) rows · \(result.executionTimeMs) ms")
+                    if let total = outcome.truncatedFrom {
+                        Text("Showing first \(result.rowCount.formatted()) of \(total.formatted()) rows · \(result.executionTimeMs) ms")
+                            .foregroundStyle(theme.danger)
+                        Text("Raise the row cap in Limits and re-run to see more.")
+                    } else {
+                        Text("\(result.rowCount) rows · \(result.executionTimeMs) ms")
+                    }
                     Spacer()
                 }
                 .font(theme.uiFont(11))

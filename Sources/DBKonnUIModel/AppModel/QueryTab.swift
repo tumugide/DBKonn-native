@@ -8,14 +8,28 @@ public struct StatementOutcome: Identifiable, Sendable {
     public let sql: String
     public let result: QueryResult?
     public let error: String?
+    /// Rows the statement returned before the row cap dropped some.
+    public let truncatedFrom: Int?
+
+    public init(sql: String, result: QueryResult?, error: String?, truncatedFrom: Int? = nil) {
+        self.sql = sql
+        self.result = result
+        self.error = error
+        self.truncatedFrom = truncatedFrom
+    }
 
     public var summary: String {
         if let error { return "Error: \(error.split(separator: "\n").first ?? "")" }
         guard let result else { return "" }
-        if !result.columns.isEmpty { return "\(result.rowCount) rows · \(result.executionTimeMs) ms" }
+        if !result.columns.isEmpty {
+            let capped = truncatedFrom == nil ? "" : "+"
+            return "\(result.rowCount)\(capped) rows · \(result.executionTimeMs) ms"
+        }
         return "\(result.affectedRows ?? 0) affected · \(result.executionTimeMs) ms"
     }
 }
+
+struct QueryTimedOut: Error { let seconds: Int }
 
 /// A SQL editor tab.
 @MainActor @Observable
@@ -92,6 +106,7 @@ public final class QueryTab: Identifiable {
         running = true
         outcomes = []
         session.setStatus("Running…")
+        let (timeout, rowCap) = (QueryLimits.timeoutSeconds, QueryLimits.rowCap)
         let changing = statements.filter(StatementClassifier.changesData)
         task = Task { [weak self] in
             if !changing.isEmpty {
@@ -111,8 +126,19 @@ public final class QueryTab: Identifiable {
                 if Task.isCancelled { break }
                 let outcome: StatementOutcome
                 do {
-                    let result = try await connection.execute(sql: statement)
-                    outcome = StatementOutcome(sql: statement, result: result, error: nil)
+                    let raw: QueryResult
+                    if timeout > 0 {
+                        raw = try await Deadline.run(
+                            .seconds(timeout), onTimeout: QueryTimedOut(seconds: timeout)
+                        ) { try await connection.execute(sql: statement) }
+                    } else {
+                        raw = try await connection.execute(sql: statement)
+                    }
+                    let (result, total) = QueryLimits.capped(raw, cap: rowCap)
+                    outcome = StatementOutcome(sql: statement, result: result, error: nil, truncatedFrom: total)
+                } catch let error as QueryTimedOut {
+                    outcome = StatementOutcome(
+                        sql: statement, result: nil, error: QueryLimits.timeoutMessage(seconds: error.seconds))
                 } catch {
                     outcome = StatementOutcome(sql: statement, result: nil, error: error.userMessage)
                 }

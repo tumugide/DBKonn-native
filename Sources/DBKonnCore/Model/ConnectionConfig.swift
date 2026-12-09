@@ -29,6 +29,8 @@ public struct ConnectionConfig: Codable, Sendable, Equatable, Identifiable {
     /// Production-style safety: ask before anything changes data or schema,
     /// and say so in the window.
     public var confirmWrites: Bool
+    /// Optional sidebar folder. `nil` means ungrouped.
+    public var group: String?
 
     public init(
         id: String = "",
@@ -44,7 +46,8 @@ public struct ConnectionConfig: Codable, Sendable, Equatable, Identifiable {
         tls: TlsConfig? = nil,
         ssh: SshConfig? = nil,
         color: String? = nil,
-        confirmWrites: Bool = false
+        confirmWrites: Bool = false,
+        group: String? = nil
     ) {
         self.id = id
         self.name = name
@@ -60,6 +63,7 @@ public struct ConnectionConfig: Codable, Sendable, Equatable, Identifiable {
         self.ssh = ssh
         self.color = color
         self.confirmWrites = confirmWrites
+        self.group = group
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -68,6 +72,7 @@ public struct ConnectionConfig: Codable, Sendable, Equatable, Identifiable {
         case sslMode = "ssl_mode"
         case tls, ssh, color
         case confirmWrites = "confirm_writes"
+        case group
     }
 
     public init(from decoder: any Decoder) throws {
@@ -87,6 +92,7 @@ public struct ConnectionConfig: Codable, Sendable, Equatable, Identifiable {
         ssh = try c.decodeIfPresent(SshConfig.self, forKey: .ssh)
         color = try c.decodeIfPresent(String.self, forKey: .color)
         confirmWrites = try c.decodeIfPresent(Bool.self, forKey: .confirmWrites) ?? false
+        group = try c.decodeIfPresent(String.self, forKey: .group)
     }
 
     /// Never write the password back to disk. The Keychain owns it.
@@ -105,6 +111,7 @@ public struct ConnectionConfig: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(ssh, forKey: .ssh)
         try c.encodeIfPresent(color, forKey: .color)
         if confirmWrites { try c.encode(true, forKey: .confirmWrites) }
+        if let group, !group.isEmpty { try c.encode(group, forKey: .group) }
     }
 }
 

@@ -23,8 +23,12 @@ struct ConnectionRail: View {
     @ViewState private var previewingID: String?
     @ViewState private var hoveredID: String?
     @ViewState private var search = ""
+    @ViewState private var collapsedGroups = Set(UserDefaults.standard.stringArray(forKey: ConnectionRail.collapsedKey) ?? [])
+    @ViewState private var newGroupFor: ConnectionConfig?
+    @ViewState private var newGroupName = ""
     @FocusState private var searchFocused: Bool
 
+    static let collapsedKey = "connectionRail.collapsedGroups"
     static let compactWidth: CGFloat = 56
     static let expandedWidth: CGFloat = 248
 
@@ -37,10 +41,12 @@ struct ConnectionRail: View {
                 LazyVStack(alignment: .leading, spacing: expanded ? 2 : 8) {
                     if expanded {
                         section("Open", open)
-                        section("Saved", saved)
+                        ForEach(ConnectionGrouping.sections(saved)) { group in
+                            groupSection(group)
+                        }
                         if open.isEmpty && saved.isEmpty { emptySearch }
                     } else {
-                        ForEach(model.connections) { avatarButton($0) }
+                        ForEach(ConnectionGrouping.flattened(model.connections)) { avatarButton($0) }
                     }
                 }
                 .padding(.vertical, 10)
@@ -55,6 +61,16 @@ struct ConnectionRail: View {
         .onChange(of: expanded) { _, isExpanded in
             previewingID = nil
             if !isExpanded { search = "" }
+        }
+        .alert("New Group", isPresented: Binding(get: { newGroupFor != nil }, set: { if !$0 { newGroupFor = nil } })) {
+            TextField("Group name", text: $newGroupName)
+            Button("Move") {
+                if let config = newGroupFor { move(config, to: newGroupName) }
+                newGroupFor = nil
+            }
+            Button("Cancel", role: .cancel) { newGroupFor = nil }
+        } message: {
+            Text("The connection moves into this group.")
         }
         .confirmationDialog(
             "Delete \(confirmingDelete.map(displayName) ?? "")?",
@@ -107,7 +123,7 @@ struct ConnectionRail: View {
                 .onSubmit {
                     // Return opens the first match: type a few letters, hit
                     // Return, and you are in.
-                    if let first = open.first ?? saved.first { connect(first) }
+                    if let first = open.first ?? ConnectionGrouping.flattened(saved).first { connect(first) }
                 }
                 .onExitCommand { search = ""; searchFocused = false }
             if !search.isEmpty {
@@ -138,6 +154,60 @@ struct ConnectionRail: View {
                 .accessibilityAddTraits(.isHeader)
             ForEach(configs) { row($0) }
         }
+    }
+
+    /// A collapsible group. Ungrouped connections show under a plain "Saved"
+    /// header when groups exist, and with no header otherwise. Searching
+    /// expands everything so matches are never hidden.
+    @ViewBuilder
+    private func groupSection(_ group: ConnectionGrouping.Section) -> some View {
+        if let name = group.name {
+            let collapsed = collapsedGroups.contains(group.id) && search.isEmpty
+            Button { toggleGroup(group.id) } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: "chevron.right")
+                        .font(.system(size: 8, weight: .bold))
+                        .rotationEffect(.degrees(collapsed ? 0 : 90))
+                        .frame(width: 10)
+                    Text(name.uppercased())
+                        .font(theme.uiFont(10, weight: .semibold))
+                        .tracking(0.6)
+                        .lineLimit(1)
+                    Spacer(minLength: 4)
+                    Text("\(group.connections.count)")
+                        .font(theme.uiFont(10))
+                }
+                .foregroundStyle(theme.textMuted)
+                .padding(.horizontal, 8)
+                .padding(.top, 8)
+                .padding(.bottom, 2)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(name), \(group.connections.count) connections")
+            .accessibilityValue(collapsed ? "Collapsed" : "Expanded")
+            .accessibilityAddTraits(.isHeader)
+            if !collapsed {
+                ForEach(group.connections) { row($0) }
+            }
+        } else {
+            let hasGroups = !ConnectionGrouping.groupNames(model.connections).isEmpty
+            if hasGroups { section("Saved", group.connections) } else { ForEach(group.connections) { row($0) } }
+        }
+    }
+
+    private func toggleGroup(_ id: String) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) {
+            if collapsedGroups.contains(id) { collapsedGroups.remove(id) } else { collapsedGroups.insert(id) }
+        }
+        UserDefaults.standard.set(Array(collapsedGroups).sorted(), forKey: Self.collapsedKey)
+    }
+
+    private func move(_ config: ConnectionConfig, to group: String?) {
+        var updated = config
+        updated.group = ConnectionGrouping.normalized(group)
+        guard updated.group != ConnectionGrouping.normalized(config.group) else { return }
+        Task { try? await model.save(updated, password: nil, sshPassword: nil, sshKeyPassphrase: nil) }
     }
 
     private var emptySearch: some View {
@@ -344,6 +414,18 @@ struct ConnectionRail: View {
             copy.id = ""
             copy.name += " copy"
             ui.editingConnection = copy
+        }
+        Menu("Move to Group") {
+            Button("None") { move(config, to: nil) }
+                .disabled(ConnectionGrouping.normalized(config.group) == nil)
+            let names = ConnectionGrouping.groupNames(model.connections)
+            if !names.isEmpty { Divider() }
+            ForEach(names, id: \.self) { name in
+                Button(name) { move(config, to: name) }
+                    .disabled(ConnectionGrouping.normalized(config.group)?.lowercased() == name.lowercased())
+            }
+            Divider()
+            Button("New Group…") { newGroupName = ""; newGroupFor = config }
         }
         Divider()
         Button("Delete…", role: .destructive) { confirmingDelete = config }
