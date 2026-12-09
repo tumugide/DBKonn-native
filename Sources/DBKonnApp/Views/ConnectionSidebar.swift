@@ -40,7 +40,9 @@ struct ConnectionRail: View {
         VStack(spacing: 0) {
             if expanded { searchField }
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: expanded ? 2 : 8) {
+                // Not lazy: there are only a handful of rows, and a lazy stack
+                // can keep a row's old highlight when it moves to "Open".
+                VStack(alignment: .leading, spacing: expanded ? 2 : 8) {
                     if expanded {
                         section("Open", open)
                         // Built from every match, open or not, so a group whose
@@ -66,6 +68,13 @@ struct ConnectionRail: View {
             previewingID = nil
             if !isExpanded { search = "" }
         }
+        .onChange(of: model.activeSessionID) {
+            // Rows move when a connection opens or closes, and a row that
+            // moves out from under the pointer never gets its hover-out.
+            hoveredID = nil
+            previewingID = nil
+        }
+        .onChange(of: model.sessions.count) { hoveredID = nil }
         .alert("New Group", isPresented: Binding(get: { newGroupFor != nil }, set: { if !$0 { newGroupFor = nil } })) {
             TextField("Group name", text: $newGroupName)
             Button("Move") {
@@ -271,7 +280,11 @@ struct ConnectionRail: View {
                         .truncationMode(.tail)
                 }
                 Spacer(minLength: 4)
+                // Hovering an open row swaps the status dot for the close
+                // button drawn on top, so nothing shifts.
                 statusIndicator(state)
+                    .frame(width: 18)
+                    .opacity(isHovered && session(for: config) != nil ? 0 : 1)
             }
             .padding(.horizontal, 8)
             .padding(.vertical, 5)
@@ -279,15 +292,40 @@ struct ConnectionRail: View {
             .background(
                 RoundedRectangle(cornerRadius: 7)
                     .fill(isActive ? color.opacity(0.22) : isHovered ? theme.bgHover : .clear))
+            .overlay(
+                RoundedRectangle(cornerRadius: 7)
+                    .strokeBorder(isActive ? theme.accent : .clear, lineWidth: 1.5))
             .contentShape(RoundedRectangle(cornerRadius: 7))
         }
         .buttonStyle(PressableRowStyle())
+        // An overlay, not a child: a button inside a button never gets the click.
+        .overlay(alignment: .trailing) {
+            if isHovered, let session = session(for: config) {
+                closeButton(session, name: displayName(config))
+                    .padding(.trailing, 8)
+            }
+        }
         .draggable(ConnectionGrouping.dragPayload(for: config))
         .onHover { hoveredID = $0 ? config.id : (hoveredID == config.id ? nil : hoveredID) }
         .help("\(config.engine.uiName) · \(config.displayDescription)\(config.ssh.map { " via SSH \($0.host)" } ?? "")")
         .accessibilityLabel(displayName(config))
         .accessibilityValue("\(config.engine.uiName), \(state.label)")
+        .accessibilityAddTraits(isActive ? .isSelected : [])
         .contextMenu { contextMenu(config) }
+    }
+
+    private func closeButton(_ session: ConnectionSession, name: String) -> some View {
+        Button { Task { await model.disconnect(session) } } label: {
+            Image(systemName: "xmark.circle.fill")
+                .font(.system(size: 15))
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(theme.textPrimary, theme.bgOverlay)
+                .frame(width: 18, height: 18)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .help("Close connection (⇧⌘W)")
+        .accessibilityLabel("Close connection to \(name)")
     }
 
     private func subtitle(_ config: ConnectionConfig) -> String {
@@ -325,6 +363,12 @@ struct ConnectionRail: View {
             avatar(config, size: 38)
         }
         .buttonStyle(PressableRowStyle())
+        .overlay(alignment: .topTrailing) {
+            if previewingID == config.id, let session = session(for: config) {
+                closeButton(session, name: displayName(config))
+                    .offset(x: 5, y: -5)
+            }
+        }
         .accessibilityLabel(displayName(config))
         .accessibilityHint("\(config.engine.uiName). \(config.displayDescription)")
         .onHover { hovering in
@@ -434,7 +478,7 @@ struct ConnectionRail: View {
         Divider()
         Button(session == nil ? "Connect" : "Focus") { connect(config) }
         if let session {
-            Button("Disconnect") { Task { await model.disconnect(session) } }
+            Button("Close Connection") { Task { await model.disconnect(session) } }
         }
         Divider()
         Button("Edit…") { ui.editingConnection = config }

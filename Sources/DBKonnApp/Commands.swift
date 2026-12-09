@@ -136,7 +136,8 @@ struct DBKonnCommands: Commands {
             Divider()
             Button("Create Database…") { ui.showingCreateDatabase = true }
                 .disabled(session == nil || session?.engine.supportsCreateDatabase != true)
-            Button("Disconnect") { if let session { Task { await model.disconnect(session) } } }
+            Button("Close Connection") { if let session { Task { await model.disconnect(session) } } }
+                .keyboardShortcut("w", modifiers: [.command, .shift])
                 .disabled(session == nil)
         }
 
