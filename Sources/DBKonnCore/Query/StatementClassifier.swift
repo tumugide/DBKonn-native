@@ -20,6 +20,42 @@ public enum StatementClassifier {
         "insert", "update", "delete", "merge",
     ]
 
+    /// Statements that can't change data or schema. Anything not listed is
+    /// treated as a change: asking too often beats missing a `DROP`.
+    private static let harmlessKeywords: Set<String> = [
+        "select", "show", "explain", "describe", "desc", "pragma", "values", "table",
+        "begin", "start", "commit", "end", "rollback", "savepoint", "release",
+        "set", "use", "declare",
+    ]
+
+    private static let changingWords = [
+        "insert", "update", "delete", "merge", "drop", "alter", "create",
+        "truncate", "grant", "revoke", "into", "replace",
+    ]
+
+    /// Whether running this could change data or schema. Used to confirm
+    /// before writing to a connection marked as production.
+    public static func changesData(_ sql: String) -> Bool {
+        let lower = String(stripLeadingNoise(sql)).lowercased()
+        let leading = String(lower.prefix(while: { $0.isLetter || $0.isNumber || $0 == "_" }))
+        if leading.isEmpty { return false }
+        let words = lower.split(whereSeparator: { !($0.isLetter || $0 == "_") }).map(String.init)
+        switch leading {
+        case "pragma":
+            return lower.contains("=")
+        case "with", "explain":
+            // `WITH x AS (...) DELETE ...` and `EXPLAIN ANALYZE UPDATE ...`
+            // run their statement, so look at the words they carry.
+            return words.contains { changingWords.contains($0) }
+        case "select":
+            // SELECT … INTO creates a table on Postgres and SQL Server.
+            return words.contains("into")
+        default:
+            break
+        }
+        return !harmlessKeywords.contains(leading)
+    }
+
     public static func statementReturnsRows(_ sql: String) -> Bool {
         let lower = String(stripLeadingNoise(sql)).lowercased()
         let leading = String(lower.prefix(while: { $0.isLetter || $0.isNumber || $0 == "_" }))

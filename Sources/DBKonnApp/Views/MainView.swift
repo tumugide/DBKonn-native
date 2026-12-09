@@ -16,6 +16,8 @@ struct MainView: View {
                     Rectangle().fill(theme.border).frame(width: 1)
                 }
                 if let session = model.activeSession {
+                    VStack(spacing: 0) {
+                    if session.config.confirmWrites { ProductionBanner(name: session.config.name) }
                     HSplitView {
                         if ui.showingSidebar {
                             SchemaSidebar(session: session)
@@ -23,6 +25,7 @@ struct MainView: View {
                         }
                         WorkspaceView(session: session)
                             .frame(minWidth: 420)
+                    }
                     }
                     .id(session.id)
                 } else {
@@ -40,6 +43,9 @@ struct MainView: View {
             ConnectionEditor(original: config)
         }
         .sheet(isPresented: $ui.showingHistory) { HistorySheet() }
+        .sheet(isPresented: $ui.showingQuickOpen) {
+            if let session = model.activeSession { QuickOpenSheet(session: session) }
+        }
         .sheet(isPresented: $ui.showingCreateDatabase) { CreateDatabaseSheet() }
         .sheet(item: $ui.backupMode) { mode in
             if let session = model.activeSession { BackupSheet(mode: mode, session: session) }
@@ -57,6 +63,18 @@ struct MainView: View {
         ) { _ in
             Button("OK") { model.alert = nil }
         } message: { Text($0) }
+        .alert(
+            model.writePrompt?.title ?? "Confirm change",
+            isPresented: Binding(
+                get: { model.writePrompt != nil },
+                set: { if !$0 { DispatchQueue.main.async { model.answerWritePrompt(false) } } }),
+            presenting: model.writePrompt
+        ) { prompt in
+            Button(prompt.action, role: .destructive) { model.answerWritePrompt(true) }
+            Button("Cancel", role: .cancel) { model.answerWritePrompt(false) }
+        } message: { prompt in
+            Text(prompt.message)
+        }
         .alert(
             "Save your changes?",
             isPresented: Binding(
@@ -164,5 +182,25 @@ struct StatusBar: View {
         .padding(.horizontal, 10)
         .frame(height: 24)
         .background(theme.bgSurface)
+    }
+}
+
+/// A thin red strip on protected connections: you are on production.
+struct ProductionBanner: View {
+    let name: String
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Image(systemName: "exclamationmark.shield.fill")
+            Text("PRODUCTION").fontWeight(.semibold)
+            Text("· \(name) · changes ask first").foregroundStyle(.white.opacity(0.85))
+        }
+        .font(.system(size: 11))
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity)
+        .padding(.vertical, 3)
+        .background(theme.danger)
+        .accessibilityElement(children: .combine)
     }
 }

@@ -375,13 +375,21 @@ public final class TableTab: Identifiable {
     /// Run every staged change in one transaction, then reload. On failure
     /// nothing is applied and the changes stay staged, to fix or discard.
     public func saveChanges() async throws {
-        try await save(reloading: true)
+        _ = try await save(reloading: true)
     }
 
-    private func save(reloading: Bool) async throws {
-        guard hasPendingChanges, !saving, let session else { return }
+    /// `false` when the user called off a confirmation.
+    @discardableResult
+    private func save(reloading: Bool) async throws -> Bool {
+        guard hasPendingChanges, !saving, let session else { return true }
         let statements = try pending.statements(engine: engine, schema: schema, table: name, columns: columns, rows: rows)
         let (connection, engine) = (session.connection, self.engine)
+        let count = pending.count
+        guard await session.confirmChange(
+            "Save \(count) change\(count == 1 ? "" : "s") to \(name)",
+            detail: "\(count) row change\(count == 1 ? "" : "s") will be written to \(name).",
+            action: "Save")
+        else { return false }
         saving = true
         defer { saving = false }
         do {
@@ -401,6 +409,7 @@ public final class TableTab: Identifiable {
         }
         session.setStatus(summary)
         await session.syncTransactionState()
+        return true
     }
 
     /// Before the rows are replaced: unsaved changes are saved, discarded,
@@ -412,8 +421,7 @@ public final class TableTab: Identifiable {
         switch await session.askAboutUnsavedChanges(message) {
         case .save:
             do {
-                try await save(reloading: false)
-                return true
+                return try await save(reloading: false)
             } catch {
                 session.report(error.userMessage)
                 return false

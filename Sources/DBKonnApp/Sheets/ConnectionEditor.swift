@@ -39,6 +39,8 @@ struct ConnectionEditor: View {
                         ForEach(DbEngine.allCases, id: \.self) { Text($0.uiName).tag($0) }
                     }
                     colorPicker
+                    Toggle("Production: ask before changing data", isOn: $config.confirmWrites)
+                        .help("Shows a red banner and asks before queries or saved edits that change data or schema.")
                 }
                 Section("From a URL") {
                     HStack {
@@ -227,6 +229,7 @@ struct ConnectionEditor: View {
             parsed.id = config.id
             parsed.name = config.name.isEmpty ? (parsed.database ?? parsed.host ?? "") : config.name
             parsed.color = config.color
+            parsed.confirmWrites = config.confirmWrites
             if let urlPassword = parsed.password { password = urlPassword }
             parsed.password = nil
             config = parsed

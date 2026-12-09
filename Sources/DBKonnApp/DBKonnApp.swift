@@ -58,6 +58,7 @@ final class UIState {
     /// Bumped by ⌘F; the table's search field takes focus when it changes.
     var searchFocusRequest = 0
     var showingHistory = false
+    var showingQuickOpen = false
     var showingCreateDatabase = false
     var importingCSV: CSVImportRequest?
     var backupMode: BackupMode?

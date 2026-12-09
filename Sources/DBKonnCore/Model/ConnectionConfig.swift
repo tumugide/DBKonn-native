@@ -26,6 +26,9 @@ public struct ConnectionConfig: Codable, Sendable, Equatable, Identifiable {
     /// User-assigned colour tag (hex, e.g. `#e06c75`) for telling connections
     /// apart at a glance.
     public var color: String?
+    /// Production-style safety: ask before anything changes data or schema,
+    /// and say so in the window.
+    public var confirmWrites: Bool
 
     public init(
         id: String = "",
@@ -40,7 +43,8 @@ public struct ConnectionConfig: Codable, Sendable, Equatable, Identifiable {
         sslMode: SslMode = .prefer,
         tls: TlsConfig? = nil,
         ssh: SshConfig? = nil,
-        color: String? = nil
+        color: String? = nil,
+        confirmWrites: Bool = false
     ) {
         self.id = id
         self.name = name
@@ -55,6 +59,7 @@ public struct ConnectionConfig: Codable, Sendable, Equatable, Identifiable {
         self.tls = tls
         self.ssh = ssh
         self.color = color
+        self.confirmWrites = confirmWrites
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -62,6 +67,7 @@ public struct ConnectionConfig: Codable, Sendable, Equatable, Identifiable {
         case filePath = "file_path"
         case sslMode = "ssl_mode"
         case tls, ssh, color
+        case confirmWrites = "confirm_writes"
     }
 
     public init(from decoder: any Decoder) throws {
@@ -80,6 +86,7 @@ public struct ConnectionConfig: Codable, Sendable, Equatable, Identifiable {
         tls = try c.decodeIfPresent(TlsConfig.self, forKey: .tls)
         ssh = try c.decodeIfPresent(SshConfig.self, forKey: .ssh)
         color = try c.decodeIfPresent(String.self, forKey: .color)
+        confirmWrites = try c.decodeIfPresent(Bool.self, forKey: .confirmWrites) ?? false
     }
 
     /// Never write the password back to disk. The Keychain owns it.
@@ -97,6 +104,7 @@ public struct ConnectionConfig: Codable, Sendable, Equatable, Identifiable {
         try c.encodeIfPresent(tls, forKey: .tls)
         try c.encodeIfPresent(ssh, forKey: .ssh)
         try c.encodeIfPresent(color, forKey: .color)
+        if confirmWrites { try c.encode(true, forKey: .confirmWrites) }
     }
 }
 

@@ -296,6 +296,15 @@ public final class ConnectionSession: Identifiable {
         return true
     }
 
+    /// `true` to go ahead. Unprotected connections never ask.
+    func confirmChange(_ what: String, detail: String, action: String) async -> Bool {
+        guard config.confirmWrites else { return true }
+        return await app?.confirmWrite(
+            title: "\(what) on \(config.name)?",
+            message: detail + "\n\nThis connection is marked as production.",
+            action: action) ?? false
+    }
+
     func askAboutUnsavedChanges(_ message: String) async -> UnsavedChoice {
         await app?.askAboutUnsavedChanges(message) ?? .discard
     }

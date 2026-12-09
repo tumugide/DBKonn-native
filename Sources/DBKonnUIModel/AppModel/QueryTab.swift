@@ -92,7 +92,21 @@ public final class QueryTab: Identifiable {
         running = true
         outcomes = []
         session.setStatus("Running…")
+        let changing = statements.filter(StatementClassifier.changesData)
         task = Task { [weak self] in
+            if !changing.isEmpty {
+                let first = changing[0].trimmingCharacters(in: .whitespacesAndNewlines)
+                let preview = first.count > 240 ? String(first.prefix(240)) + "…" : first
+                let more = changing.count > 1 ? "\n\n(+\(changing.count - 1) more that change data)" : ""
+                let go = await session.confirmChange(
+                    "Run \(changing.count == 1 ? "this change" : "\(changing.count) changes")",
+                    detail: preview + more, action: "Run")
+                if !go {
+                    self?.running = false
+                    session.setStatus("Cancelled")
+                    return
+                }
+            }
             for statement in statements {
                 if Task.isCancelled { break }
                 let outcome: StatementOutcome

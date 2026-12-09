@@ -85,6 +85,9 @@ struct DBKonnCommands: Commands {
                 .keyboardShortcut(".")
                 .disabled(queryTab?.running != true)
             Divider()
+            Button("Open Table…") { ui.showingQuickOpen = true }
+                .keyboardShortcut("p")
+                .disabled(session == nil)
             Button("Query History…") { ui.showingHistory = true }
                 .keyboardShortcut("y")
                 .disabled(session == nil)

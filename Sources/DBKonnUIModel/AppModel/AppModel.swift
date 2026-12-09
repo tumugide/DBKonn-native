@@ -25,6 +25,7 @@ public final class AppModel {
 
     /// Unsaved grid changes are about to be replaced: the question on screen.
     public private(set) var unsavedPrompt: UnsavedPrompt?
+    public private(set) var writePrompt: WritePrompt?
 
     public var themeID: String {
         didSet { UserDefaults.standard.set(themeID, forKey: "dbkonn.theme") }
@@ -199,6 +200,20 @@ public final class AppModel {
         return await withCheckedContinuation { continuation in
             unsavedPrompt = UnsavedPrompt(message: message, continuation: continuation)
         }
+    }
+
+    /// Ask before changing data on a protected connection. `false` = called off.
+    func confirmWrite(title: String, message: String, action: String) async -> Bool {
+        guard writePrompt == nil else { return false }
+        return await withCheckedContinuation { continuation in
+            writePrompt = WritePrompt(title: title, message: message, action: action, continuation: continuation)
+        }
+    }
+
+    public func answerWritePrompt(_ confirmed: Bool) {
+        guard let prompt = writePrompt else { return }
+        writePrompt = nil
+        prompt.continuation.resume(returning: confirmed)
     }
 
     /// The answer from the alert. Safe to call twice: only the first counts.
@@ -385,4 +400,13 @@ public struct UnsavedPrompt: Identifiable {
     public let id = UUID()
     public let message: String
     let continuation: CheckedContinuation<UnsavedChoice, Never>
+}
+
+/// The open question about a change on a protected connection.
+public struct WritePrompt: Identifiable {
+    public let id = UUID()
+    public let title: String
+    public let message: String
+    public let action: String
+    let continuation: CheckedContinuation<Bool, Never>
 }
