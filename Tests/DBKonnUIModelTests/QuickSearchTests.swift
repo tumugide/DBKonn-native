@@ -1,3 +1,4 @@
+import Foundation
 import DBKonnCore
 import Testing
 
@@ -39,9 +40,46 @@ struct QuickSearchTests {
     func allColumns() throws {
         let filter = try #require(WhereCompiler.compile(
             [], engine: .postgres, search: QuickSearch(text: "ann"), columns: Self.columns))
-        #expect(filter.clause == #"("id"::text ILIKE $1 ESCAPE '\' OR "email" ILIKE $2 ESCAPE '\' OR CAST("created" AS TEXT) ILIKE $3 ESCAPE '\')"#
-            || filter.clause == #"(CAST("id" AS TEXT) ILIKE $1 ESCAPE '\' OR "email" ILIKE $2 ESCAPE '\' OR CAST("created" AS TEXT) ILIKE $3 ESCAPE '\')"#)
-        #expect(filter.binds == [.text("%ann%"), .text("%ann%"), .text("%ann%")])
+        #expect(filter.clause == #"("email" ILIKE $1 ESCAPE '\' OR CAST("created" AS TEXT) ILIKE $2 ESCAPE '\')"#)
+        #expect(filter.binds == [.text("%ann%"), .text("%ann%")])
+    }
+
+    @Test("ids and foreign keys are skipped unless asked for; uuid is cast")
+    func keysSkipped() throws {
+        let columns = [
+            ColumnInfo(name: "id", dataType: "uuid", nullable: false, isPrimaryKey: true),
+            ColumnInfo(name: "account", dataType: "uuid", nullable: true, isPrimaryKey: false),
+            ColumnInfo(name: "owner_id", dataType: "uuid", nullable: true, isPrimaryKey: false),
+            ColumnInfo(name: "name", dataType: "text", nullable: true, isPrimaryKey: false),
+            ColumnInfo(name: "kind", dataType: "mood", nullable: true, isPrimaryKey: false),
+        ]
+        let search = QuickSearch(text: "ann")
+        let plain = try #require(WhereCompiler.compile(
+            [], engine: .postgres, search: search, columns: columns, keyColumns: ["account"]))
+        #expect(!plain.clause.contains("\"id\"") && !plain.clause.contains("account") && !plain.clause.contains("owner_id"))
+        #expect(plain.clause.contains(#""name" ILIKE"#))
+        // Picking the column by name searches it, cast so Postgres accepts it.
+        let picked = try #require(WhereCompiler.compile(
+            [], engine: .postgres, search: QuickSearch(text: "ab", column: "id"), columns: columns))
+        #expect(picked.clause == #"CAST("id" AS TEXT) ILIKE $1 ESCAPE '\'"#)
+        var withKeys = search
+        withKeys.includeKeys = true
+        let all = try #require(WhereCompiler.compile([], engine: .postgres, search: withKeys, columns: columns))
+        #expect(all.clause.contains(#"CAST("id" AS TEXT)"#) && all.clause.contains(#"CAST("kind" AS TEXT)"#))
+    }
+
+    @Test("a filter rule's LIKE on a uuid column casts it")
+    func ruleOnUUID() throws {
+        let filter = try #require(WhereCompiler.compile(
+            [FilterRule(column: "id", op: .ilike, value: "ab")], engine: .postgres, columnTypes: ["id": "uuid"]))
+        #expect(filter.clause.hasPrefix(#"CAST("id" AS TEXT) ILIKE"#))
+    }
+
+    @Test("old saved searches decode")
+    func oldSnapshot() throws {
+        let old = Data(#"{"text":"x","match":"contains"}"#.utf8)
+        let decoded = try JSONDecoder().decode(QuickSearch.self, from: old)
+        #expect(decoded.includeKeys == false && decoded.text == "x")
     }
 
     @Test("equals on a number compares numbers, and a word never matches one")

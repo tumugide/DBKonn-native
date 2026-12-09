@@ -147,7 +147,8 @@ public final class TableTab: Identifiable {
 
     private func compiledFilter() -> RowFilter? {
         let types = Dictionary(columns.map { ($0.name, $0.dataType) }, uniquingKeysWith: { a, _ in a })
-        return WhereCompiler.compile(filterRules, engine: engine, columnTypes: types, search: quickSearch, columns: columns)
+        return WhereCompiler.compile(filterRules, engine: engine, columnTypes: types, search: quickSearch, columns: columns,
+            keyColumns: Set(foreignKeys.filter { $0.localTable == name }.flatMap(\.localColumns)))
     }
 
     /// Re-run with the current search and rules. Skips the round-trip when

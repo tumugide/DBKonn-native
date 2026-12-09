@@ -58,8 +58,19 @@ struct RowSearchBar: View {
                 ForEach(tab.columns, id: \.name) { column in
                     columnButton(column.name, title: column.name)
                 }
+                Divider()
+                Button {
+                    tab.quickSearch.includeKeys.toggle()
+                    search(now: true)
+                } label: {
+                    if tab.quickSearch.includeKeys {
+                        Label("Include IDs and Foreign Keys", systemImage: "checkmark")
+                    } else {
+                        Text("Include IDs and Foreign Keys")
+                    }
+                }
             } label: {
-                Text(tab.quickSearch.column ?? "All columns").lineLimit(1)
+                Text(tab.quickSearch.column ?? (tab.quickSearch.includeKeys ? "All columns" : "Text columns")).lineLimit(1)
             }
             .help("Which column to search")
 

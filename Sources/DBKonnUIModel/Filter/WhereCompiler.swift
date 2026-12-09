@@ -77,11 +77,25 @@ public struct QuickSearch: Codable, Equatable, Sendable {
     /// `nil` searches every column that has text to search.
     public var column: String?
     public var match: Match
+    /// Searching every column skips ids and foreign keys unless this is on:
+    /// nobody types half a UUID looking for a person. Picking such a column
+    /// by name always searches it.
+    public var includeKeys: Bool
 
-    public init(text: String = "", column: String? = nil, match: Match = .contains) {
+    public init(text: String = "", column: String? = nil, match: Match = .contains, includeKeys: Bool = false) {
         self.text = text
         self.column = column
         self.match = match
+        self.includeKeys = includeKeys
+    }
+
+    // Saved workspaces from before `includeKeys` existed still load.
+    public init(from decoder: any Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        text = try c.decode(String.self, forKey: .text)
+        column = try c.decodeIfPresent(String.self, forKey: .column)
+        match = try c.decode(Match.self, forKey: .match)
+        includeKeys = try c.decodeIfPresent(Bool.self, forKey: .includeKeys) ?? false
     }
 
     public var term: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -97,7 +111,8 @@ public struct QuickSearch: Codable, Equatable, Sendable {
 public enum WhereCompiler {
     public static func compile(
         _ rules: [FilterRule], engine: DbEngine, columnTypes: [String: String] = [:],
-        search: QuickSearch? = nil, columns: [ColumnInfo] = []
+        search: QuickSearch? = nil, columns: [ColumnInfo] = [],
+        keyColumns: Set<String> = []
     ) -> RowFilter? {
         var parts: [(sql: String, conjunction: Conjunction)] = []
         var binds: [RowValue] = []
@@ -107,7 +122,7 @@ public enum WhereCompiler {
             return TableQueryBuilder.placeholder(engine: engine, index: binds.count)
         }
 
-        let searchClause = search.flatMap { quickSearch($0, columns: columns, engine: engine, bind: bind) }
+        let searchClause = search.flatMap { quickSearch($0, columns: columns, keyColumns: keyColumns, engine: engine, bind: bind) }
 
         for rule in rules where !rule.column.isEmpty {
             let column = SQLQuoting.quoteIdentifier(engine, rule.column)
@@ -136,10 +151,12 @@ public enum WhereCompiler {
                 let escapeClause = engine == .mysql ? " ESCAPE '\\\\'" : " ESCAPE '\\'"
                 let caseInsensitive = rule.op == .ilike || rule.op == .notILike
                 let negated = rule.op == .notLike || rule.op == .notILike
+                // uuid, enum and number columns need casting before LIKE.
+                let subject = type.map(isPlainText) ?? true ? column : castToText(column, engine: engine)
                 if caseInsensitive && engine != .postgres {
-                    sql = "LOWER(\(column)) \(negated ? "NOT LIKE" : "LIKE") LOWER(\(pattern))\(escapeClause)"
+                    sql = "LOWER(\(subject)) \(negated ? "NOT LIKE" : "LIKE") LOWER(\(pattern))\(escapeClause)"
                 } else {
-                    sql = "\(column) \(rule.op.rawValue) \(pattern)\(escapeClause)"
+                    sql = "\(subject) \(rule.op.rawValue) \(pattern)\(escapeClause)"
                 }
             } else {
                 let term = rule.value.trimmingCharacters(in: .whitespaces)
@@ -169,13 +186,19 @@ public enum WhereCompiler {
     /// column compares numbers instead, which can use an index. Binary
     /// columns are never searched.
     static func quickSearch(
-        _ search: QuickSearch, columns: [ColumnInfo], engine: DbEngine, bind: (RowValue) -> String
+        _ search: QuickSearch, columns: [ColumnInfo], keyColumns: Set<String> = [],
+        engine: DbEngine, bind: (RowValue) -> String
     ) -> String? {
         let term = search.term
         guard !term.isEmpty else { return nil }
-        let targets = columns.filter { column in
+        var targets = columns.filter { column in
             if let only = search.column { return column.name == only }
             return ColumnTypeClass(column.dataType) != .binary
+        }
+        if search.column == nil, !search.includeKeys {
+            let searchable = targets.filter { !isKey($0, keyColumns) }
+            // A table of nothing but keys still searches them.
+            if !searchable.isEmpty { targets = searchable }
         }
         let numeric: RowValue? = Int64(term).map(RowValue.integer)
             ?? (term.contains(".") ? Double(term).map(RowValue.float) : nil)
@@ -203,7 +226,7 @@ public enum WhereCompiler {
                 predicates.append("\(quoted) = \(bind(numeric))")
                 continue
             }
-            let text = kind == .text ? quoted : castToText(quoted, engine: engine)
+            let text = isPlainText(column.dataType) ? quoted : castToText(quoted, engine: engine)
             if let pattern {
                 predicates.append(engine == .postgres
                     ? "\(text) ILIKE \(bind(.text(pattern)))\(escapeClause)"
@@ -214,6 +237,23 @@ public enum WhereCompiler {
         }
         guard !predicates.isEmpty else { return "1 = 0" }
         return predicates.count == 1 ? predicates[0] : "(\(predicates.joined(separator: " OR ")))"
+    }
+
+    /// Primary keys, foreign keys, and columns named like one (`id`,
+    /// `user_id`) even where the database has no constraint to say so.
+    static func isKey(_ column: ColumnInfo, _ foreignKeys: Set<String>) -> Bool {
+        let name = column.name.lowercased()
+        return column.isPrimaryKey || foreignKeys.contains(column.name)
+            || name == "id" || name.hasSuffix("_id") || name.hasSuffix("id") && column.name.last?.isUppercase == true
+    }
+
+    /// Columns the database can compare to a string as they are. UUIDs and
+    /// enums look like text but are their own types: Postgres refuses
+    /// `uuid ILIKE text`, so those are cast like numbers and dates.
+    static func isPlainText(_ declared: String) -> Bool {
+        let t = declared.lowercased()
+        if t.hasPrefix("enum") || t.contains("uuid") || t.contains("[]") || t.hasPrefix("_") { return false }
+        return t.contains("char") || t.contains("text") || t == "name"
     }
 
     /// The column's value as text, for searching numbers, dates, UUIDs and
