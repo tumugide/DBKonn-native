@@ -373,7 +373,8 @@ public actor MySQLDriver: DatabaseConnection {
                 isPrimaryKey: row[6].textValue == "PRI",
                 defaultValue: row[4].textValue,
                 maxLength: row[5].integerValue,
-                enumValues: enumValues)
+                enumValues: enumValues,
+                fullType: columnType.isEmpty ? nil : columnType)
         }
 
         let indexRows = try await execute(

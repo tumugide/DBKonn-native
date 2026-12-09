@@ -557,7 +557,13 @@ public actor PostgresDriver: DatabaseConnection {
                            AND kcu.table_schema = c.table_schema
                            AND kcu.table_name = c.table_name
                            AND kcu.column_name = c.column_name
-                       )
+                       ),
+                       (SELECT pg_catalog.format_type(a.atttypid, a.atttypmod)
+                          FROM pg_catalog.pg_attribute a
+                          JOIN pg_catalog.pg_class k ON k.oid = a.attrelid
+                          JOIN pg_catalog.pg_namespace s ON s.oid = k.relnamespace
+                         WHERE s.nspname = c.table_schema AND k.relname = c.table_name
+                           AND a.attname = c.column_name)
                 FROM information_schema.columns c
                 WHERE c.table_schema = $1 AND c.table_name = $2
                 ORDER BY c.ordinal_position
@@ -595,7 +601,8 @@ public actor PostgresDriver: DatabaseConnection {
                 // Read at full width: the Rust driver read this `integer` as an
                 // i64, so it always failed and came back nil.
                 maxLength: row[5].integerValue,
-                enumValues: labels)
+                enumValues: labels,
+                fullType: row[7].textValue)
         }
 
         let indexRows = try await execute(

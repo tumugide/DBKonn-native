@@ -16,6 +16,9 @@ public struct ColumnInfo: Sendable, Equatable, Codable {
     public var maxLength: Int64?
     /// Allowed values when the column is an enum type.
     public var enumValues: [String]?
+    /// The type with its length, precision and scale, as the server would
+    /// write it in DDL. ``dataType`` is the short form the grid shows.
+    public var fullType: String?
 
     public init(
         name: String,
@@ -24,7 +27,8 @@ public struct ColumnInfo: Sendable, Equatable, Codable {
         isPrimaryKey: Bool,
         defaultValue: String? = nil,
         maxLength: Int64? = nil,
-        enumValues: [String]? = nil
+        enumValues: [String]? = nil,
+        fullType: String? = nil
     ) {
         self.name = name
         self.dataType = dataType
@@ -33,6 +37,7 @@ public struct ColumnInfo: Sendable, Equatable, Codable {
         self.defaultValue = defaultValue
         self.maxLength = maxLength
         self.enumValues = enumValues
+        self.fullType = fullType
     }
 
     private enum CodingKeys: String, CodingKey {
@@ -43,6 +48,7 @@ public struct ColumnInfo: Sendable, Equatable, Codable {
         case defaultValue = "default_value"
         case maxLength = "max_length"
         case enumValues = "enum_values"
+        case fullType = "full_type"
     }
 }
 

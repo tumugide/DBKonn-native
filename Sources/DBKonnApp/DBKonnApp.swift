@@ -59,6 +59,8 @@ final class UIState {
     var searchFocusRequest = 0
     var showingHistory = false
     var showingQuickOpen = false
+    var showingSchemaDiff = false
+    var showingERDiagram = false
     var showingCreateDatabase = false
     var importingCSV: CSVImportRequest?
     var backupMode: BackupMode?

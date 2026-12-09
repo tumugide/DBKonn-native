@@ -399,7 +399,16 @@ public actor MSSQLDriver: DatabaseConnection {
             sql: """
                 SELECT c.COLUMN_NAME, c.DATA_TYPE, c.IS_NULLABLE, c.COLUMN_DEFAULT,
                        CAST(c.CHARACTER_MAXIMUM_LENGTH AS bigint),
-                       CAST(CASE WHEN pk.COLUMN_NAME IS NOT NULL THEN 1 ELSE 0 END AS bit)
+                       CAST(CASE WHEN pk.COLUMN_NAME IS NOT NULL THEN 1 ELSE 0 END AS bit),
+                       CAST(c.DATA_TYPE + CASE
+                         WHEN c.DATA_TYPE IN ('char', 'varchar', 'nchar', 'nvarchar', 'binary', 'varbinary')
+                           THEN '(' + CASE WHEN c.CHARACTER_MAXIMUM_LENGTH < 0 THEN 'max'
+                                ELSE CAST(c.CHARACTER_MAXIMUM_LENGTH AS varchar(10)) END + ')'
+                         WHEN c.DATA_TYPE IN ('decimal', 'numeric')
+                           THEN '(' + CAST(c.NUMERIC_PRECISION AS varchar(10)) + ',' + CAST(c.NUMERIC_SCALE AS varchar(10)) + ')'
+                         WHEN c.DATA_TYPE IN ('datetime2', 'datetimeoffset', 'time')
+                           THEN '(' + CAST(c.DATETIME_PRECISION AS varchar(10)) + ')'
+                         ELSE '' END AS nvarchar(200))
                 FROM INFORMATION_SCHEMA.COLUMNS c
                 LEFT JOIN (
                     SELECT ku.TABLE_SCHEMA, ku.TABLE_NAME, ku.COLUMN_NAME
@@ -422,7 +431,8 @@ public actor MSSQLDriver: DatabaseConnection {
                 isPrimaryKey: row[5] == .bool(true),
                 defaultValue: row[3].textValue,
                 // -1 is SQL Server's "(max)".
-                maxLength: row[4].integerValue.flatMap { $0 < 0 ? nil : $0 })
+                maxLength: row[4].integerValue.flatMap { $0 < 0 ? nil : $0 },
+                fullType: row[6].textValue)
         }
 
         let indexRows = try await execute(

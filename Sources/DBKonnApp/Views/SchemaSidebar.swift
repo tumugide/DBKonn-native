@@ -82,6 +82,14 @@ struct SchemaSidebar: View {
                 }
                 .disabled(session.loadingSchema)
                 .help("Refresh databases, schemas and tables (⌘R)")
+                Button { ui.showingERDiagram = true } label: {
+                    Image(systemName: "point.3.connected.trianglepath.dotted")
+                }
+                .help("ER diagram (⌥⇧⌘D)")
+                .accessibilityLabel("ER diagram")
+                Button { ui.showingSchemaDiff = true } label: { Image(systemName: "arrow.left.arrow.right.square") }
+                    .help("Compare schemas (⌥⇧⌘C)")
+                    .accessibilityLabel("Compare schemas")
                 Button { session.newQueryTab() } label: { Image(systemName: "square.and.pencil") }
                     .help("New query (⌘T)")
             }

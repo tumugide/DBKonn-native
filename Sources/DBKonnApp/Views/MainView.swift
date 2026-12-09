@@ -43,6 +43,10 @@ struct MainView: View {
             ConnectionEditor(original: config)
         }
         .sheet(isPresented: $ui.showingHistory) { HistorySheet() }
+        .sheet(isPresented: $ui.showingSchemaDiff) { SchemaDiffSheet() }
+        .sheet(isPresented: $ui.showingERDiagram) {
+            if let session = model.activeSession { ERDiagramSheet(session: session) }
+        }
         .sheet(isPresented: $ui.showingQuickOpen) {
             if let session = model.activeSession { QuickOpenSheet(session: session) }
         }

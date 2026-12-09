@@ -134,6 +134,13 @@ struct DBKonnCommands: Commands {
             Button("Rollback") { Task { await session?.rollback() } }
                 .disabled(session?.isInTransaction != true)
             Divider()
+            Button("ER Diagram") { ui.showingERDiagram = true }
+                .keyboardShortcut("d", modifiers: [.command, .option, .shift])
+                .disabled(session == nil)
+            Button("Compare Schemas…") { ui.showingSchemaDiff = true }
+                .keyboardShortcut("c", modifiers: [.command, .option, .shift])
+                .disabled(session == nil)
+            Divider()
             Button("Create Database…") { ui.showingCreateDatabase = true }
                 .disabled(session == nil || session?.engine.supportsCreateDatabase != true)
             Button("Close Connection") { if let session { Task { await model.disconnect(session) } } }
