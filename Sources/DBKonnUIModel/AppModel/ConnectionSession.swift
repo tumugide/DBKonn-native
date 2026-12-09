@@ -115,7 +115,9 @@ public final class ConnectionSession: Identifiable {
     /// Rows of `name` changed outside its grid (an import): reload any open
     /// tab on it and the table list's row estimates.
     func tableChanged(schema: String?, name: String) async {
-        for case .table(let tab) in tabs where tab.name == name && tab.schema == schema {
+        // A tab with unsaved changes keeps its rows: reloading would throw
+        // the changes away, and they are keyed to the rows on screen.
+        for case .table(let tab) in tabs where tab.name == name && tab.schema == schema && !tab.hasPendingChanges {
             await tab.reload()
         }
         await refreshTables()
@@ -130,6 +132,7 @@ public final class ConnectionSession: Identifiable {
     /// database and are closed.
     public func switchDatabase(_ name: String) async {
         guard name != config.database, let app else { return }
+        guard await resolveUnsavedChanges() else { return }
         do {
             cancelAll()
             let connection = try await app.reconnect(self, database: name)
@@ -183,7 +186,21 @@ public final class ConnectionSession: Identifiable {
         return tab
     }
 
+    /// Close a tab. A table with unsaved changes asks first; the tab closes
+    /// once they are saved or discarded.
     public func closeTab(_ id: UUID) {
+        guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
+        if case .table(let table) = tabs[index], table.hasPendingChanges {
+            Task {
+                guard await table.resolvePendingChanges() else { return }
+                removeTab(id)
+            }
+            return
+        }
+        removeTab(id)
+    }
+
+    private func removeTab(_ id: UUID) {
         guard let index = tabs.firstIndex(where: { $0.id == id }) else { return }
         if case .query(let q) = tabs[index] { q.cancel() }
         tabs.remove(at: index)
@@ -266,6 +283,21 @@ public final class ConnectionSession: Identifiable {
         if let index = snapshot.activeTabIndex, tabs.indices.contains(index) {
             activeTabID = tabs[index].id
         }
+    }
+
+    // MARK: - Unsaved changes
+
+    /// Settle every table tab's unsaved changes; `false` if any is kept.
+    public func resolveUnsavedChanges() async -> Bool {
+        for case .table(let table) in tabs where table.hasPendingChanges {
+            activeTabID = table.id
+            guard await table.resolvePendingChanges() else { return false }
+        }
+        return true
+    }
+
+    func askAboutUnsavedChanges(_ message: String) async -> UnsavedChoice {
+        await app?.askAboutUnsavedChanges(message) ?? .discard
     }
 
     func report(_ message: String) { app?.alert = message }

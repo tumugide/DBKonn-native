@@ -1,5 +1,5 @@
 {
-  "originHash" : "3c51d80c023cd64d9f4b423aa4305595fb9c0deed838611631514991afa7ef32",
+  "originHash" : "169b8f62cd5a4a840a13c8468895ad96d1cc86286ee64485ef214c73c79babf1",
   "pins" : [
     {
       "identity" : "postgres-nio",
@@ -8,15 +8,6 @@
       "state" : {
         "revision" : "39ce38a93408937bcd27f521f3cdf88266136b80",
         "version" : "1.33.1"
-      }
-    },
-    {
-      "identity" : "sparkle",
-      "kind" : "remoteSourceControl",
-      "location" : "https://github.com/sparkle-project/Sparkle",
-      "state" : {
-        "revision" : "eef1a539a373c1f1a320624b1130fc5de7b2e100",
-        "version" : "2.10.0"
       }
     },
     {

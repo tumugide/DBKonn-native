@@ -11,6 +11,32 @@ struct GridMenuItem {
     static var separator: GridMenuItem { GridMenuItem(title: "", action: nil) }
 }
 
+/// What a cell shows beyond its value: whether it holds an unsaved change.
+enum GridCellState {
+    case clean
+    /// A changed cell of a loaded row, showing its new text.
+    case edited(String)
+    /// A cell of a new row: its staged text, or `nil` for the default.
+    case inserted(String?)
+    /// A cell of a row marked for deletion.
+    case deleted
+}
+
+/// Inline editing: which cells take typing, and where typed text goes.
+struct GridEditing {
+    /// Rows beyond the loaded ones: new, unsaved rows.
+    var extraRows = 0
+    /// Bumped whenever staged changes do, to redraw.
+    var version = 0
+    var state: (_ row: Int, _ column: Int) -> GridCellState = { _, _ in .clean }
+    var canEdit: (_ row: Int, _ column: Int) -> Bool = { _, _ in false }
+    /// The text the editor starts with.
+    var initialText: (_ row: Int, _ column: Int) -> String = { _, _ in "" }
+    var commit: (_ row: Int, _ column: Int, _ text: String) -> Void = { _, _, _ in }
+    /// ⌫ on the selection.
+    var delete: (() -> Void)?
+}
+
 /// The data grid: an `NSTableView`, not a SwiftUI list — a page may hold
 /// 50,000 rows, and only a cell-reusing table stays responsive at that size.
 struct DataGrid: NSViewRepresentable {
@@ -26,6 +52,8 @@ struct DataGrid: NSViewRepresentable {
     var onDoubleClick: ((Int) -> Void)?
     /// Items for a right-click on (row, column), given the current selection.
     var contextMenu: ((_ row: Int, _ column: Int) -> [GridMenuItem])?
+    /// Unset for read-only grids (query results, views).
+    var editing: GridEditing?
 
     func makeCoordinator() -> Coordinator { Coordinator() }
 
@@ -78,9 +106,18 @@ struct DataGrid: NSViewRepresentable {
             coordinator.columnNames = names
             rebuildColumns(table)
         }
+        let editVersion = editing?.version ?? 0
+        let extraRows = editing?.extraRows ?? 0
         if version != coordinator.version || rows.count != coordinator.rows.count {
             coordinator.version = version
             coordinator.rows = rows
+            coordinator.editVersion = editVersion
+            coordinator.extraRows = extraRows
+            coordinator.cancelEditing()
+            table.reloadData()
+        } else if editVersion != coordinator.editVersion || extraRows != coordinator.extraRows {
+            coordinator.editVersion = editVersion
+            coordinator.extraRows = extraRows
             table.reloadData()
         } else if coordinator.themeID != theme.id {
             table.reloadData()
@@ -151,14 +188,20 @@ struct DataGrid: NSViewRepresentable {
         var version = -1
         var themeID = ""
         var syncingSelection = false
+        var editVersion = 0
+        var extraRows = 0
+        /// The column last clicked, where Return starts editing.
+        var focusedColumn = 0
+        private var editor: GridCellEditor?
 
-        func numberOfRows(in tableView: NSTableView) -> Int { rows.count }
+        func numberOfRows(in tableView: NSTableView) -> Int { rows.count + extraRows }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
             guard let tableColumn, let parent,
-                  let columnIndex = columnNames.firstIndex(of: tableColumn.identifier.rawValue),
-                  row < rows.count, columnIndex < rows[row].count
+                  let columnIndex = columnNames.firstIndex(of: tableColumn.identifier.rawValue)
             else { return nil }
+            let state = parent.editing?.state(row, columnIndex) ?? .clean
+            guard row >= rows.count || columnIndex < rows[row].count else { return nil }
             let id = NSUserInterfaceItemIdentifier("cell")
             let field: NSTextField
             if let reused = tableView.makeView(withIdentifier: id, owner: nil) as? NSTextField {
@@ -169,6 +212,28 @@ struct DataGrid: NSViewRepresentable {
                 field.lineBreakMode = .byTruncatingTail
                 field.cell?.truncatesLastVisibleLine = true
             }
+            field.drawsBackground = false
+            let theme = parent.theme
+            switch state {
+            case .clean:
+                break
+            case .edited(let text):
+                return styled(field, text: text, color: theme.textPrimary, tint: .orange)
+            case .inserted(let text?):
+                return styled(field, text: text, color: theme.textPrimary, tint: .green)
+            case .inserted(nil):
+                return styled(field, text: "DEFAULT", color: theme.textMuted, tint: .green, italic: true)
+            case .deleted:
+                guard row < rows.count else { break }
+                let styledField = styled(field, text: DataGrid.cellText(rows[row][columnIndex]), color: theme.textMuted, tint: theme.danger)
+                styledField.attributedStringValue = NSAttributedString(string: styledField.stringValue, attributes: [
+                    .strikethroughStyle: NSUnderlineStyle.single.rawValue,
+                    .foregroundColor: NSColor(theme.textMuted),
+                    .font: Theme.dataFont,
+                ])
+                return styledField
+            }
+            guard row < rows.count else { return field }
             let value = rows[row][columnIndex]
             field.stringValue = DataGrid.cellText(value)
             switch value {
@@ -188,6 +253,80 @@ struct DataGrid: NSViewRepresentable {
             return field
         }
 
+        /// A cell holding an unsaved change: its text over a tint.
+        private func styled(_ field: NSTextField, text: String, color: Color, tint: Color, italic: Bool = false) -> NSTextField {
+            let firstLine = text.prefix { $0 != "\n" && $0 != "\r" }
+            field.stringValue = String(firstLine.prefix(400)) + (firstLine.count < text.count ? " …" : "")
+            field.font = italic ? NSFontManager.shared.convert(Theme.dataFont, toHaveTrait: .italicFontMask) : Theme.dataFont
+            field.textColor = NSColor(color)
+            field.alignment = .left
+            field.drawsBackground = true
+            field.backgroundColor = NSColor(tint).withAlphaComponent(0.2)
+            return field
+        }
+
+        // MARK: Inline editing
+
+        /// Open an editor over a cell. Return saves and stays, Tab moves to
+        /// the next editable column, Escape cancels; clicking away saves.
+        func beginEditing(row: Int, column: Int) {
+            guard let table, let editing = parent?.editing, editing.canEdit(row, column),
+                  let tableColumn = table.tableColumns.firstIndex(where: { $0.identifier.rawValue == columnNames[safe: column] })
+            else { return }
+            cancelEditing()
+            table.scrollRowToVisible(row)
+            table.scrollColumnToVisible(tableColumn)
+            let frame = table.frameOfCell(atColumn: tableColumn, row: row)
+            let initial = editing.initialText(row, column)
+            let editor = GridCellEditor(frame: frame)
+            editor.stringValue = initial
+            editor.font = Theme.dataFont
+            editor.onFinish = { [weak self, weak editor] action in
+                guard let self, let editor, self.editor === editor else { return }
+                self.editor = nil
+                let text = editor.stringValue
+                editor.removeFromSuperview()
+                table.window?.makeFirstResponder(table)
+                guard action != .cancel else { return }
+                if text != initial { self.parent?.editing?.commit(row, column, text) }
+                if action == .next || action == .previous {
+                    self.editNeighbour(of: row, column: column, forward: action == .next)
+                }
+            }
+            table.addSubview(editor)
+            self.editor = editor
+            focusedColumn = column
+            table.window?.makeFirstResponder(editor)
+            editor.currentEditor()?.selectAll(nil)
+        }
+
+        private func editNeighbour(of row: Int, column: Int, forward: Bool) {
+            guard let editing = parent?.editing else { return }
+            var next = column + (forward ? 1 : -1)
+            while columnNames.indices.contains(next) {
+                if editing.canEdit(row, next) {
+                    // After the reload the commit causes.
+                    DispatchQueue.main.async { self.beginEditing(row: row, column: next) }
+                    return
+                }
+                next += forward ? 1 : -1
+            }
+        }
+
+        func cancelEditing() {
+            guard let editor else { return }
+            self.editor = nil
+            editor.removeFromSuperview()
+        }
+
+        /// Return on the selection edits its first row at the last-clicked column.
+        func editSelection() {
+            guard let table, let row = table.selectedRowIndexes.first else { return }
+            beginEditing(row: row, column: focusedColumn)
+        }
+
+        func deleteSelection() { parent?.editing?.delete?() }
+
         func tableView(_ tableView: NSTableView, didClick tableColumn: NSTableColumn) {
             parent?.onSort?(tableColumn.identifier.rawValue)
         }
@@ -201,6 +340,13 @@ struct DataGrid: NSViewRepresentable {
 
         @objc func doubleClicked(_ sender: NSTableView) {
             guard sender.clickedRow >= 0 else { return }
+            if sender.clickedColumn >= 0,
+               let column = columnNames.firstIndex(of: sender.tableColumns[sender.clickedColumn].identifier.rawValue),
+               parent?.editing?.canEdit(sender.clickedRow, column) == true
+            {
+                beginEditing(row: sender.clickedRow, column: column)
+                return
+            }
             parent?.onDoubleClick?(sender.clickedRow)
         }
 
@@ -253,13 +399,91 @@ private final class MenuAction: NSObject {
     func run() { action?() }
 }
 
-/// Adds ⌘C: copy the selected rows as tab-separated text.
+/// Adds ⌘C (copy rows as tab-separated text), Return (edit the cell), and
+/// ⌫ (delete the selected rows), and remembers the clicked column.
 final class GridTableView: NSTableView {
     weak var coordinator: DataGrid.Coordinator?
 
     @objc func copy(_ sender: Any?) {
         coordinator?.copySelection()
     }
+
+    override func mouseDown(with event: NSEvent) {
+        let point = convert(event.locationInWindow, from: nil)
+        let column = self.column(at: point)
+        if column >= 0, let coordinator,
+           let index = coordinator.columnNames.firstIndex(of: tableColumns[column].identifier.rawValue)
+        {
+            coordinator.focusedColumn = index
+        }
+        super.mouseDown(with: event)
+    }
+
+    override func keyDown(with event: NSEvent) {
+        let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        if modifiers.isEmpty, let coordinator {
+            switch event.keyCode {
+            case 36, 76:  // Return, Enter
+                coordinator.editSelection()
+                return
+            case 51, 117:  // Delete, Forward Delete
+                coordinator.deleteSelection()
+                return
+            default:
+                break
+            }
+        }
+        super.keyDown(with: event)
+    }
+}
+
+/// The text field laid over a cell while it is edited.
+final class GridCellEditor: NSTextField, NSTextFieldDelegate {
+    enum Finish { case save, next, previous, cancel }
+    var onFinish: ((Finish) -> Void)?
+    private var finished = false
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        isBordered = true
+        isBezeled = false
+        focusRingType = .none
+        drawsBackground = true
+        backgroundColor = .textBackgroundColor
+        textColor = .textColor
+        lineBreakMode = .byClipping
+        usesSingleLineMode = true
+        cell?.isScrollable = true
+        delegate = self
+    }
+
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    private func finish(_ action: Finish) {
+        guard !finished else { return }
+        finished = true
+        onFinish?(action)
+    }
+
+    func control(_ control: NSControl, textView: NSTextView, doCommandBy selector: Selector) -> Bool {
+        switch selector {
+        case #selector(NSResponder.insertNewline(_:)): finish(.save)
+        case #selector(NSResponder.insertTab(_:)): finish(.next)
+        case #selector(NSResponder.insertBacktab(_:)): finish(.previous)
+        case #selector(NSResponder.cancelOperation(_:)): finish(.cancel)
+        default: return false
+        }
+        return true
+    }
+
+    /// Focus moved elsewhere: keep what was typed.
+    func controlTextDidEndEditing(_ notification: Notification) {
+        finish(.save)
+    }
+}
+
+extension Array {
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
 }
 
 // MARK: - Header

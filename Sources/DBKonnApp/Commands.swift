@@ -102,6 +102,15 @@ struct DBKonnCommands: Commands {
             Button(ui.showingFilter ? "Hide Advanced Filters" : "Advanced Filters…") { ui.showingFilter.toggle() }
                 .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(tableTab == nil)
+            Button("Save Changes") { if let tableTab { SaveChangesAction.run(tableTab, model: model) } }
+                .keyboardShortcut("s")
+                .disabled(tableTab?.hasPendingChanges != true || tableTab?.saving == true)
+            Button("Preview Changes…") { ui.showingChangesPreview = true }
+                .keyboardShortcut("s", modifiers: [.command, .shift])
+                .disabled(tableTab?.hasPendingChanges != true)
+            Button("Discard Changes") { tableTab?.discardChanges() }
+                .disabled(tableTab?.hasPendingChanges != true || tableTab?.saving == true)
+            Divider()
             Button("Table Structure…") { ui.showingStructure = true }
                 .keyboardShortcut("i")
                 .disabled(tableTab?.isEditable != true)
@@ -112,12 +121,6 @@ struct DBKonnCommands: Commands {
                 .disabled(session?.isInTransaction != true)
             Button("Rollback") { Task { await session?.rollback() } }
                 .disabled(session?.isInTransaction != true)
-            Divider()
-            Button("Back Up Database…") { ui.backupMode = .backup }
-                .keyboardShortcut("b", modifiers: [.command, .option])
-                .disabled(session == nil)
-            Button("Restore Database…") { ui.backupMode = .restore }
-                .disabled(session == nil)
             Divider()
             Button("Create Database…") { ui.showingCreateDatabase = true }
                 .disabled(session == nil || session?.engine.supportsCreateDatabase != true)

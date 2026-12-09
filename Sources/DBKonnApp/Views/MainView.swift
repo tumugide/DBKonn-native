@@ -57,6 +57,21 @@ struct MainView: View {
         ) { _ in
             Button("OK") { model.alert = nil }
         } message: { Text($0) }
+        .alert(
+            "Save your changes?",
+            isPresented: Binding(
+                get: { model.unsavedPrompt != nil },
+                // Deferred: a button's own answer lands first, and this
+                // cancel then finds nothing to answer.
+                set: { if !$0 { DispatchQueue.main.async { model.answerUnsavedPrompt(.cancel) } } }),
+            presenting: model.unsavedPrompt
+        ) { _ in
+            Button("Save") { model.answerUnsavedPrompt(.save) }
+            Button("Discard", role: .destructive) { model.answerUnsavedPrompt(.discard) }
+            Button("Cancel", role: .cancel) { model.answerUnsavedPrompt(.cancel) }
+        } message: { prompt in
+            Text("\(prompt.message) Save them before continuing, or discard them?")
+        }
     }
 }
 

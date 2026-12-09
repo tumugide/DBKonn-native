@@ -9,14 +9,12 @@ struct TableTabView: View {
     @Environment(AppModel.self) private var model
     @Environment(UIState.self) private var ui
     @Environment(\.theme) private var theme
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     @ViewState private var selection = IndexSet()
-    @ViewState private var inspector: InspectorMode? = .edit
-    @ViewState private var confirmingDelete: [Int]?
+    @ViewState private var showingInspector = true
     @ViewState private var confirmingLoadAll = false
     @ViewState private var recordDraft = RecordDraft()
-
-    enum InspectorMode: Equatable { case edit, insert }
 
     var body: some View {
         @Bindable var ui = ui
@@ -31,39 +29,28 @@ struct TableTabView: View {
             }
             HSplitView {
                 grid.frame(minWidth: 300, maxWidth: .infinity, maxHeight: .infinity)
-                if let inspector {
+                if showingInspector {
                     RecordEditor(
                         tab: tab,
-                        rowIndex: inspector == .insert ? nil : selection.first,
-                        onClose: { self.inspector = nil },
-                        onInserted: { self.inspector = .edit },
+                        rowIndex: selection.first,
+                        onClose: { showingInspector = false },
                         draft: recordDraft)
                     .frame(minWidth: 260, idealWidth: 320, maxWidth: 520, maxHeight: .infinity)
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            if tab.hasPendingChanges {
+                Rectangle().fill(theme.border).frame(height: 1)
+                ChangesBar(tab: tab, session: session)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+            }
             Rectangle().fill(theme.border).frame(height: 1)
             footer
         }
+        .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 1), value: tab.hasPendingChanges)
         .sheet(isPresented: $ui.showingStructure) { StructureSheet(tab: tab) }
-        .confirmationDialog(
-            "Delete \(confirmingDelete?.count ?? 0) row(s)?",
-            isPresented: Binding(get: { confirmingDelete != nil }, set: { if !$0 { confirmingDelete = nil } }),
-            presenting: confirmingDelete
-        ) { rows in
-            Button("Delete", role: .destructive) {
-                Task {
-                    do {
-                        try await tab.delete(rows: rows)
-                        selection = []
-                    } catch {
-                        model.alert = error.userMessage
-                    }
-                }
-            }
-        } message: { _ in
-            Text(session.isInTransaction ? "Inside the open transaction." : "This runs immediately and cannot be undone.")
-        }
+        .sheet(isPresented: $ui.showingChangesPreview) { ChangesPreviewSheet(tab: tab) }
+        .onChange(of: tab.rowsVersion) { selection = selection.filteredIndexSet { $0 < tab.displayRowCount } }
         .confirmationDialog("Load up to 50,000 rows?", isPresented: $confirmingLoadAll) {
             Button("Load") { Task { await tab.setPageSize(Int(PageRequest.loadAllLimit)) } }
         } message: {
@@ -88,9 +75,10 @@ struct TableTabView: View {
             onSort: { column in Task { await tab.toggleSort(column) } },
             onDoubleClick: { row in
                 selection = [row]
-                inspector = .edit
+                showingInspector = true
             },
-            contextMenu: menu(row:column:))
+            contextMenu: menu(row:column:),
+            editing: tab.isEditable ? editing : nil)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .overlay {
                 if let error = tab.error {
@@ -128,8 +116,61 @@ struct TableTabView: View {
             .clipped()
     }
 
+    /// How the grid shows and takes unsaved changes.
+    private var editing: GridEditing {
+        GridEditing(
+            extraRows: tab.pending.insertions.count,
+            version: tab.pendingVersion,
+            state: { row, column in
+                if tab.isMarkedForDeletion(row) { return .deleted }
+                if tab.insertion(at: row) != nil {
+                    return .inserted(tab.stagedValue(row: row, column: column)?.displayText(tab.engine))
+                }
+                if let staged = tab.stagedValue(row: row, column: column) { return .edited(staged.displayText(tab.engine)) }
+                return .clean
+            },
+            canEdit: { row, column in
+                guard tab.isEditable(column: column), !tab.isMarkedForDeletion(row), !tab.saving else { return false }
+                // Multi-line text is edited in the record editor, where it fits.
+                return !cellText(row: row, column: column).contains(where: \.isNewline)
+            },
+            initialText: { row, column in cellText(row: row, column: column) },
+            commit: { row, column, text in tab.stage(row: row, column: column, text: text) },
+            delete: { stageDelete(selection) })
+    }
+
+    /// A cell's current text, staged change included; empty for NULL.
+    private func cellText(row: Int, column: Int) -> String {
+        if let staged = tab.stagedValue(row: row, column: column) {
+            if case .value(.null) = staged { return "" }
+            return staged.displayText(tab.engine)
+        }
+        guard row < tab.rows.count, column < tab.rows[row].count else { return "" }
+        let value = tab.rows[row][column]
+        return value.isNull ? "" : value.displayText
+    }
+
+    private func stageDelete(_ rows: IndexSet) {
+        guard tab.isEditable, !rows.isEmpty else { return }
+        let removesNewRows = rows.contains { tab.insertion(at: $0) != nil }
+        tab.toggleDelete(Set(rows))
+        // Dropped new rows shift the rows after them.
+        if removesNewRows { selection = [] }
+    }
+
     private func menu(row: Int, column: Int) -> [GridMenuItem] {
-        guard row < tab.rows.count, column < tab.columns.count else { return [] }
+        guard column < tab.columns.count else { return [] }
+        let targets = selection.contains(row) ? selection : [row]
+        if tab.insertion(at: row) != nil {
+            var items: [GridMenuItem] = []
+            if tab.columns[column].nullable {
+                items.append(GridMenuItem(title: "Set to NULL") { tab.stage(row: row, column: column, .value(.null)) })
+            }
+            items.append(GridMenuItem(title: "Set to Default") { tab.stage(row: row, column: column, nil) })
+            items += [.separator, GridMenuItem(title: "Remove New Row") { stageDelete(targets) }]
+            return items
+        }
+        guard row < tab.rows.count else { return [] }
         let value = tab.rows[row][column]
         let columnName = tab.columns[column].name
         var items: [GridMenuItem] = [
@@ -165,18 +206,39 @@ struct TableTabView: View {
             }
         }
         if tab.isEditable {
-            items += [
-                .separator,
-                GridMenuItem(title: "Edit Row") {
-                    selection = [row]
-                    inspector = .edit
-                },
-                GridMenuItem(title: "Delete \(max(selection.count, 1)) Row(s)…") {
-                    confirmingDelete = selection.isEmpty ? [row] : Array(selection)
-                },
-            ]
+            let deleted = targets.allSatisfy { tab.isMarkedForDeletion($0) }
+            let changed = targets.contains { tab.isMarkedForDeletion($0) || tab.pending.edits[$0] != nil }
+            items.append(.separator)
+            if !deleted {
+                items.append(GridMenuItem(title: "Edit Row") { gridEdit(row: row, column: column) })
+                if tab.columns[column].nullable && !value.isNull {
+                    items.append(GridMenuItem(
+                        title: "Set to NULL",
+                        action: { tab.stage(row: row, column: column, .value(.null)) },
+                        isEnabled: tab.isEditable(column: column)))
+                }
+                if [.dateTime, .date, .time].contains(ColumnTypeClass(tab.columns[column].dataType)) {
+                    items.append(GridMenuItem(title: "Set to Now") { tab.stage(row: row, column: column, .now) })
+                }
+            }
+            if changed {
+                items.append(GridMenuItem(title: targets.count > 1 ? "Revert \(targets.count) Rows" : "Revert Row") {
+                    tab.revert(Set(targets))
+                })
+            }
+            let count = targets.count
+            items.append(GridMenuItem(title: deleted
+                ? (count > 1 ? "Keep \(count) Rows" : "Keep Row")
+                : (count > 1 ? "Delete \(count) Rows" : "Delete Row")) { stageDelete(targets) })
         }
         return items
+    }
+
+    /// Double-click and Return edit in place; this opens the record editor
+    /// on the row instead, for the context menu.
+    private func gridEdit(row: Int, column: Int) {
+        selection = [row]
+        showingInspector = true
     }
 
     private var tableInfo: TableInfo {
@@ -198,13 +260,16 @@ struct TableTabView: View {
     private var footer: some View {
         HStack(spacing: 10) {
             if tab.isEditable {
-                Button { inspector = .insert } label: { Image(systemName: "plus") }
-                    .help("Insert a row")
                 Button {
-                    confirmingDelete = Array(selection)
+                    selection = [tab.stageInsert()]
+                    showingInspector = true
+                } label: { Image(systemName: "plus") }
+                    .help("Add a row")
+                Button {
+                    stageDelete(selection)
                 } label: { Image(systemName: "minus") }
                     .disabled(selection.isEmpty)
-                    .help("Delete selected rows")
+                    .help("Delete selected rows (⌫)")
                 Button { ui.showingStructure = true } label: { Image(systemName: "list.bullet.rectangle") }
                     .help("Structure (⌘I)")
             }
@@ -243,7 +308,7 @@ struct TableTabView: View {
             Text("\(tab.executionTimeMs) ms").foregroundStyle(theme.textMuted).monospacedDigit()
             Button { Task { await tab.reload() } } label: { Image(systemName: "arrow.clockwise") }
                 .help("Reload")
-            Button { inspector = inspector == nil ? .edit : nil } label: { Image(systemName: "sidebar.right") }
+            Button { showingInspector.toggle() } label: { Image(systemName: "sidebar.right") }
                 .help("Record editor")
         }
         .buttonStyle(.borderless)
@@ -305,5 +370,113 @@ struct FilterBar: View {
                 tab.filterRules = [FilterRule(column: first.name)]
             }
         }
+    }
+}
+
+// MARK: - Unsaved changes
+
+/// Above the footer while changes are staged: how many, and what to do.
+struct ChangesBar: View {
+    let tab: TableTab
+    let session: ConnectionSession
+    @Environment(AppModel.self) private var model
+    @Environment(UIState.self) private var ui
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Circle().fill(Color.orange).frame(width: 7, height: 7)
+            Text(summary).foregroundStyle(theme.textPrimary)
+            if session.isInTransaction {
+                Text("· saved into the open transaction").foregroundStyle(theme.textMuted)
+            }
+            Spacer()
+            if tab.saving { ProgressView().controlSize(.small) }
+            Button("Discard") { tab.discardChanges() }
+                .disabled(tab.saving)
+                .help("Throw away the unsaved changes")
+            Button("Preview SQL") { ui.showingChangesPreview = true }
+                .disabled(tab.saving)
+                .help("Show the statements Save will run")
+            Button("Save Changes") { SaveChangesAction.run(tab, model: model) }
+                .buttonStyle(.borderedProminent)
+                .controlSize(.small)
+                .disabled(tab.saving)
+                .help("Run every change in one transaction (⌘S)")
+        }
+        .buttonStyle(.borderless)
+        .tint(theme.accent)
+        .font(theme.uiFont(11))
+        .padding(.horizontal, 10)
+        .frame(height: 32)
+        .background(Color.orange.opacity(0.08))
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Unsaved changes")
+    }
+
+    private var summary: String {
+        let pending = tab.pending
+        var parts: [String] = []
+        if !pending.edits.isEmpty { parts.append("\(pending.edits.count) edited") }
+        if !pending.insertions.isEmpty { parts.append("\(pending.insertions.count) new") }
+        if !pending.deletions.isEmpty { parts.append("\(pending.deletions.count) deleted") }
+        return parts.joined(separator: ", ") + (pending.count == 1 ? " row" : " rows")
+    }
+}
+
+/// Saving from the bar, the menu, or the preview: errors become an alert,
+/// and the changes stay staged to fix or discard.
+@MainActor
+enum SaveChangesAction {
+    static func run(_ tab: TableTab, model: AppModel, then done: (() -> Void)? = nil) {
+        Task {
+            do {
+                try await tab.saveChanges()
+                done?()
+            } catch {
+                model.alert = "Nothing was saved.\n\n\(error.userMessage)"
+            }
+        }
+    }
+}
+
+/// The statements Save will run, with values written in.
+struct ChangesPreviewSheet: View {
+    let tab: TableTab
+    @Environment(AppModel.self) private var model
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.theme) private var theme
+
+    var body: some View {
+        let preview = Result { try tab.previewSQL() }
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Unsaved Changes to \(tab.name)").font(.title3.bold())
+            Text("These run in one transaction: all of them, or none.")
+                .foregroundStyle(theme.textMuted)
+            ScrollView {
+                Text((try? preview.get()) ?? "")
+                    .font(.system(.body, design: .monospaced))
+                    .textSelection(.enabled)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(8)
+            }
+            .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 6))
+            if case .failure(let error) = preview {
+                Text(error.userMessage).foregroundStyle(theme.danger)
+            }
+            HStack {
+                Button("Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString((try? preview.get()) ?? "", forType: .string)
+                }
+                Spacer()
+                Button("Close") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button("Save Changes") { SaveChangesAction.run(tab, model: model) { dismiss() } }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(tab.saving || (try? preview.get()) == nil || !tab.hasPendingChanges)
+            }
+        }
+        .padding(20)
+        .frame(width: 640, height: 420)
     }
 }

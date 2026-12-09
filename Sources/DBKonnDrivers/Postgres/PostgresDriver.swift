@@ -120,7 +120,7 @@ public actor PostgresDriver: DatabaseConnection {
         // with it the affected-row count.
         let future: EventLoopFuture<PostgresQueryResult> = connection.query(query, logger: logger)
         let result = try await future.get()
-        trackTransaction(result.metadata.command)
+        trackTransaction(result.metadata.command, sql: query.sql)
         let rows = result.rows.map { row in
             row.map { PostgresValueDecoder.decode($0.bytes, oid: $0.dataType.rawValue) }
         }
@@ -134,12 +134,23 @@ public actor PostgresDriver: DatabaseConnection {
 
     /// A user running `BEGIN` / `COMMIT` in the editor changes the session's
     /// transaction state too; follow it from the command tag.
-    private func trackTransaction(_ command: String) {
+    private func trackTransaction(_ command: String, sql: String) {
         switch command.uppercased() {
         case "BEGIN", "START TRANSACTION": transactionOpen = true
+        case "ROLLBACK" where Self.isRollbackToSavepoint(sql): break
         case "COMMIT", "ROLLBACK", "END", "ABORT": transactionOpen = false
         default: break
         }
+    }
+
+    /// `ROLLBACK TO [SAVEPOINT] x` carries the plain `ROLLBACK` tag but
+    /// leaves the transaction open.
+    static func isRollbackToSavepoint(_ sql: String) -> Bool {
+        let words = StatementClassifier.stripLeadingNoise(sql).uppercased()
+            .split(whereSeparator: { $0.isWhitespace }).prefix(3)
+        guard words.first == "ROLLBACK" else { return false }
+        let rest = words.dropFirst().drop { $0 == "WORK" || $0 == "TRANSACTION" }
+        return rest.first == "TO"
     }
 
     /// The text form of a bound value, as Postgres would parse a literal.
@@ -248,7 +259,10 @@ public actor PostgresDriver: DatabaseConnection {
         guard let side = try? await PostgresConnection.connect(
             configuration: configuration, id: Self.nextID(), logger: logger)
         else { return }
-        _ = try? await side.query("SELECT pg_cancel_backend(\(Int(pid)))", logger: logger).collect()
+        // Written in, not interpolated: PostgresQuery's interpolation binds
+        // an Int as int8, and there is no pg_cancel_backend(bigint). The pid
+        // is a number the server gave us.
+        _ = try? await side.query(PostgresQuery(unsafeSQL: "SELECT pg_cancel_backend(\(pid))"), logger: logger).collect()
         try? await side.close()
     }
 

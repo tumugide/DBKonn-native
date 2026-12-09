@@ -53,6 +53,8 @@ final class UIState {
     var showingStructure = false
     /// The advanced rule builder under the search row.
     var showingFilter = false
+    /// The active table's unsaved changes as SQL.
+    var showingChangesPreview = false
     /// Bumped by ⌘F; the table's search field takes focus when it changes.
     var searchFocusRequest = 0
     var showingHistory = false
@@ -139,6 +141,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
         guard let model = MainActor.assumeIsolated({ self.model }) else { return .terminateNow }
         Task { @MainActor in
+            guard await model.resolveUnsavedChanges() else {
+                sender.reply(toApplicationShouldTerminate: false)
+                return
+            }
             await model.shutdown()
             sender.reply(toApplicationShouldTerminate: true)
         }

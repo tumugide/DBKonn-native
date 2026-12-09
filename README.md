@@ -6,10 +6,9 @@ JavaScript, no C database libraries.
 
 > **Status:** all four drivers — SQLite, PostgreSQL, MySQL/MariaDB, SQL
 > Server — plus SSH tunnels (with host-key verification) and TLS are built.
-> SQLite and MySQL are tested (MySQL against 9.x, across every auth and TLS
-> combination); the Postgres suite has an open failure (`untypedBinds`) that
-> then crashes the test process; the SQL Server and SSH suites are written but
-> not yet run. The app
+> SQLite, PostgreSQL (18) and MySQL (9.x, across every auth and TLS
+> combination) are tested; the SQL Server and SSH suites are written but not
+> yet run. The app
 > (connection rail, schema sidebar, grid with record editor and filters, SQL
 > editor, structure editing, 7 themes, export in 7 formats, CSV import,
 > workspace restore) is awaiting manual testing. See [`PLAN.md`](PLAN.md) for

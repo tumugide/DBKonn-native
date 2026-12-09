@@ -284,7 +284,9 @@ struct PostgresDriverAdditionTests {
     func untypedBinds() async throws {
         let db = try await PostgresTestConfig.connect()
         let result = try await db.execute(
-            sql: "SELECT $1::uuid, $2 > now(), $3::int + 1, $4::bool, $5::bytea, $6 IS NULL",
+            // `$6 IS NULL` alone gives the server nothing to infer a type
+            // from (libpq fails the same way), so it is cast.
+            sql: "SELECT $1::uuid, $2 > now(), $3::int + 1, $4::bool, $5::bytea, $6::text IS NULL",
             binds: [
                 .text("7c8e6d8a-8f4f-4b8e-9d3b-1a2b3c4d5e6f"), .text("2000-01-01"), .integer(41),
                 .bool(true), .binary(Data([1, 2])), .null,

@@ -32,6 +32,17 @@ public final class TableTab: Identifiable {
     /// The search field above the grid. Combined with ``filterRules``.
     public var quickSearch = QuickSearch()
     public private(set) var appliedFilter: RowFilter?
+    /// The search and rules behind ``appliedFilter``, restored when the user
+    /// keeps unsaved changes rather than let a new search replace the rows.
+    @ObservationIgnored private var appliedSearch = QuickSearch()
+    @ObservationIgnored private var appliedRules: [FilterRule] = []
+
+    /// Edits not yet saved. See ``PendingChanges``.
+    public private(set) var pending = PendingChanges()
+    /// Bumped on every change to ``pending``, so the grid redraws.
+    public private(set) var pendingVersion = 0
+    /// Saving ``pending`` is under way.
+    public private(set) var saving = false
 
     /// Page sizes offered in the footer. The last loads everything up to the
     /// limit and requires a confirm in the UI.
@@ -79,6 +90,8 @@ public final class TableTab: Identifiable {
         // A restored filter compiles once the column types are known.
         if appliedFilter == nil, !filterRules.isEmpty || !quickSearch.isEmpty {
             appliedFilter = compiledFilter()
+            appliedSearch = quickSearch
+            appliedRules = filterRules
         }
         await reload()
     }
@@ -98,16 +111,19 @@ public final class TableTab: Identifiable {
 
     /// Re-fetch the current page and the row count.
     public func reload() async {
+        guard await resolvePendingChanges() else { return }
         renderedPage = nil
         await load(countRows: true)
     }
 
     public func goToPage(_ page: Int) async {
+        guard await resolvePendingChanges() else { return }
         self.page = max(0, page)
         await load(countRows: false)
     }
 
     public func setPageSize(_ size: Int) async {
+        guard await resolvePendingChanges() else { return }
         pageSize = size
         page = 0
         await reload()
@@ -115,6 +131,7 @@ public final class TableTab: Identifiable {
 
     /// Clicking a header cycles ascending → descending → unsorted.
     public func toggleSort(_ column: String) async {
+        guard await resolvePendingChanges() else { return }
         if orderBy != column {
             orderBy = column
             orderDesc = false
@@ -139,7 +156,14 @@ public final class TableTab: Identifiable {
     public func applyFilter() async {
         let filter = compiledFilter()
         guard filter != appliedFilter || error != nil else { return }
+        guard await resolvePendingChanges() else {
+            quickSearch = appliedSearch
+            filterRules = appliedRules
+            return
+        }
         appliedFilter = filter
+        appliedSearch = quickSearch
+        appliedRules = filterRules
         page = 0
         await reload()
     }
@@ -249,48 +273,167 @@ public final class TableTab: Identifiable {
     }
 
     // MARK: - Editing
+    //
+    // Edits are staged in ``pending`` and saved together by
+    // ``saveChanges()``. Display rows are the loaded rows followed by the
+    // new ones.
 
-    /// Save changed cells of one row. Zero affected rows means the row changed
-    /// or disappeared since it was read — reported, never ignored.
-    public func update(row: Int, changes: [Int: EditValue]) async throws {
-        guard let connection = session?.connection, rows.indices.contains(row) else { return }
-        let statement = try RowEditBuilder.update(
-            engine: engine, schema: schema, table: name, columns: columns,
-            original: rows[row], changes: changes)
-        try await run(statement, on: connection, conflict: "saved")
+    public var hasPendingChanges: Bool { !pending.isEmpty }
+
+    /// Loaded rows plus new, unsaved ones.
+    public var displayRowCount: Int { rows.count + pending.insertions.count }
+
+    /// The position among new rows of display row `row`, if it is one.
+    public func insertion(at row: Int) -> Int? {
+        let position = row - rows.count
+        return pending.insertions.indices.contains(position) ? position : nil
     }
 
-    public func delete(rows indices: [Int]) async throws {
-        guard let connection = session?.connection else { return }
-        for index in indices.sorted(by: >) where rows.indices.contains(index) {
-            let statement = try RowEditBuilder.delete(
-                engine: engine, schema: schema, table: name, columns: columns, original: rows[index])
-            try await run(statement, on: connection, conflict: "deleted")
+    /// The change staged for a cell: an edit of a loaded row, or a new row's
+    /// value. `nil` means unchanged, or for a new row, the column's default.
+    public func stagedValue(row: Int, column: Int) -> EditValue? {
+        if let position = insertion(at: row) { return pending.insertions[position][column] }
+        return pending.edits[row]?[column]
+    }
+
+    public func isMarkedForDeletion(_ row: Int) -> Bool { pending.deletions.contains(row) }
+
+    /// Whether a column can be typed into: not binary, which has no text form.
+    public func isEditable(column: Int) -> Bool {
+        isEditable && columns.indices.contains(column) && ColumnTypeClass(columns[column].dataType) != .binary
+    }
+
+    /// Stage a new value for one cell (inline grid editing).
+    public func stage(row: Int, column: Int, _ value: EditValue?) {
+        guard isEditable, columns.indices.contains(column) else { return }
+        if let position = insertion(at: row) {
+            pending.set(insertion: position, column: column, to: value)
+        } else if rows.indices.contains(row), column < rows[row].count {
+            pending.set(row: row, column: column, to: value ?? .value(rows[row][column]), original: rows[row][column])
         }
+        changed()
     }
 
-    public func insert(values: [Int: EditValue]) async throws {
-        guard let connection = session?.connection else { return }
-        let statement = RowEditBuilder.insert(
-            engine: engine, schema: schema, table: name, columns: columns, values: values)
-        try await run(statement, on: connection, conflict: nil)
+    /// Stage typed text for a cell, read by the column's type.
+    public func stage(row: Int, column: Int, text: String) {
+        guard columns.indices.contains(column) else { return }
+        stage(row: row, column: column, EditValue.parse(text, dataType: columns[column].dataType))
     }
 
-    private func run(_ statement: BoundSQL, on connection: any DatabaseConnection, conflict: String?) async throws {
-        let result = try await connection.execute(sql: statement.sql, binds: statement.binds)
-        session?.recordHistory(statement.sql)
-        if let conflict, result.affectedRows == 0 {
-            await reload()
-            throw DBKonnError.query(
-                "The row was not \(conflict): it changed or was removed since it was loaded. The grid has been refreshed.")
+    /// Stage every change of one row at once (the record editor).
+    public func stage(row: Int, changes: [Int: EditValue]) {
+        guard isEditable else { return }
+        if let position = insertion(at: row) {
+            pending.setInsertion(position, to: changes)
+        } else if rows.indices.contains(row) {
+            pending.setRow(row, to: changes, original: rows[row])
         }
-        await reload()
-        await session?.syncTransactionState()
+        changed()
+    }
+
+    /// Add a new row; returns its display row.
+    @discardableResult
+    public func stageInsert(_ values: [Int: EditValue] = [:]) -> Int {
+        guard isEditable else { return displayRowCount - 1 }
+        let position = pending.insert(values)
+        changed()
+        return rows.count + position
+    }
+
+    /// Mark rows for deletion, or unmark them if all already are. New rows
+    /// among them are simply dropped.
+    public func toggleDelete(_ displayRows: Set<Int>) {
+        guard isEditable else { return }
+        pending.removeInsertions(Set(displayRows.compactMap(insertion(at:))))
+        pending.toggleDeletion(displayRows.filter { rows.indices.contains($0) })
+        changed()
+    }
+
+    /// Undo all changes to these rows; new rows among them are dropped.
+    public func revert(_ displayRows: Set<Int>) {
+        pending.removeInsertions(Set(displayRows.compactMap(insertion(at:))))
+        pending.revert(rows: displayRows.filter { rows.indices.contains($0) })
+        changed()
+    }
+
+    public func discardChanges() {
+        guard hasPendingChanges else { return }
+        pending = PendingChanges()
+        changed()
+    }
+
+    private func changed() { pendingVersion += 1 }
+
+    /// The SQL ``saveChanges()`` would run, with values written in, for the
+    /// user to read.
+    public func previewSQL() throws -> String {
+        try pending.statements(
+            engine: engine, schema: schema, table: name, columns: columns, rows: rows, inline: true
+        ).map { $0.sql.sql + ";" }.joined(separator: "\n")
+    }
+
+    /// Run every staged change in one transaction, then reload. On failure
+    /// nothing is applied and the changes stay staged, to fix or discard.
+    public func saveChanges() async throws {
+        try await save(reloading: true)
+    }
+
+    private func save(reloading: Bool) async throws {
+        guard hasPendingChanges, !saving, let session else { return }
+        let statements = try pending.statements(engine: engine, schema: schema, table: name, columns: columns, rows: rows)
+        let (connection, engine) = (session.connection, self.engine)
+        saving = true
+        defer { saving = false }
+        do {
+            try await PendingChanges.apply(statements, on: connection, engine: engine)
+        } catch {
+            await session.syncTransactionState()
+            throw error
+        }
+        for statement in statements { session.recordHistory(statement.sql.sql) }
+        let summary = "\(name): saved \(pending.count) change\(pending.count == 1 ? "" : "s")"
+            + (session.isInTransaction ? " in the open transaction" : "")
+        pending = PendingChanges()
+        changed()
+        if reloading {
+            renderedPage = nil
+            await load(countRows: true)
+        }
+        session.setStatus(summary)
+        await session.syncTransactionState()
+    }
+
+    /// Before the rows are replaced: unsaved changes are saved, discarded,
+    /// or the action is called off (`false`).
+    public func resolvePendingChanges() async -> Bool {
+        guard hasPendingChanges, let session else { return true }
+        let count = pending.count
+        let message = "\(name) has \(count) unsaved change\(count == 1 ? "" : "s")."
+        switch await session.askAboutUnsavedChanges(message) {
+        case .save:
+            do {
+                try await save(reloading: false)
+                return true
+            } catch {
+                session.report(error.userMessage)
+                return false
+            }
+        case .discard:
+            discardChanges()
+            return true
+        case .cancel:
+            return false
+        }
     }
 
     /// Apply one structure change and refresh the column list.
     public func alter(_ request: AlterRequest) async throws -> String {
         guard let connection = session?.connection else { return "" }
+        // Staged edits are keyed by column position, which a structure
+        // change can shift.
+        guard !hasPendingChanges else {
+            throw DBKonnError.query("Save or discard the unsaved row changes before changing the structure.")
+        }
         let (schema, name) = (self.schema, self.name)
         let sql = try await connection.alterTable(schema: schema, table: name, request)
         session?.recordHistory(sql)

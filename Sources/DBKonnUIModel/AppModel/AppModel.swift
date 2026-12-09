@@ -23,6 +23,9 @@ public final class AppModel {
     /// The latest error worth an alert.
     public var alert: String?
 
+    /// Unsaved grid changes are about to be replaced: the question on screen.
+    public private(set) var unsavedPrompt: UnsavedPrompt?
+
     public var themeID: String {
         didSet { UserDefaults.standard.set(themeID, forKey: "dbkonn.theme") }
     }
@@ -187,7 +190,36 @@ public final class AppModel {
         config.ssh == nil ? .seconds(45) : .seconds(300)
     }
 
+    // MARK: - Unsaved changes
+
+    /// Ask what to do with unsaved changes. One question at a time: a second
+    /// asker while one is open is told to stop.
+    func askAboutUnsavedChanges(_ message: String) async -> UnsavedChoice {
+        guard unsavedPrompt == nil else { return .cancel }
+        return await withCheckedContinuation { continuation in
+            unsavedPrompt = UnsavedPrompt(message: message, continuation: continuation)
+        }
+    }
+
+    /// The answer from the alert. Safe to call twice: only the first counts.
+    public func answerUnsavedPrompt(_ choice: UnsavedChoice) {
+        guard let prompt = unsavedPrompt else { return }
+        unsavedPrompt = nil
+        prompt.continuation.resume(returning: choice)
+    }
+
+    /// Settle every tab's unsaved changes before something closes them all
+    /// (disconnect, quit). `false` means the user called it off, or a save
+    /// failed.
+    public func resolveUnsavedChanges(in sessions: [ConnectionSession]? = nil) async -> Bool {
+        for session in sessions ?? self.sessions {
+            guard await session.resolveUnsavedChanges() else { return false }
+        }
+        return true
+    }
+
     public func disconnect(_ session: ConnectionSession) async {
+        guard await session.resolveUnsavedChanges() else { return }
         session.cancelAll()
         await registry.disconnect(session.config.id)
         sessions.removeAll { $0.id == session.id }
@@ -341,4 +373,16 @@ public struct HistoryEntry: Codable, Identifiable, Sendable, Equatable {
         self.sql = sql
         self.ranAt = ranAt
     }
+}
+
+/// What to do with unsaved grid changes.
+public enum UnsavedChoice: Sendable {
+    case save, discard, cancel
+}
+
+/// The open question about unsaved changes, answered once.
+public struct UnsavedPrompt: Identifiable {
+    public let id = UUID()
+    public let message: String
+    let continuation: CheckedContinuation<UnsavedChoice, Never>
 }
