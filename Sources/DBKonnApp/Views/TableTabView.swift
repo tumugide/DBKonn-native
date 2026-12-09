@@ -21,7 +21,11 @@ struct TableTabView: View {
     var body: some View {
         @Bindable var ui = ui
         VStack(spacing: 0) {
-            if ui.showingFilter || !tab.filterRules.isEmpty {
+            if tab.kind.isBrowsable {
+                RowSearchBar(tab: tab)
+                Rectangle().fill(theme.border).frame(height: 1)
+            }
+            if ui.showingFilter || !tab.activeFilterRules.isEmpty {
                 FilterBar(tab: tab)
                 Rectangle().fill(theme.border).frame(height: 1)
             }
@@ -99,8 +103,23 @@ struct TableTabView: View {
                     .padding(20)
                     .background(theme.bgOverlay, in: RoundedRectangle(cornerRadius: 8))
                 } else if !tab.loading && tab.rows.isEmpty && !tab.columns.isEmpty {
-                    Text(tab.appliedFilter == nil ? "No rows" : "No rows match the filter")
-                        .foregroundStyle(theme.textMuted)
+                    if tab.isFiltered {
+                        VStack(spacing: 8) {
+                            Text(tab.quickSearch.isEmpty ? "No rows match the filters"
+                                 : "No rows match “\(tab.quickSearch.term)”")
+                                .foregroundStyle(theme.textSecondary)
+                            Button("Show All Rows") {
+                                Task {
+                                    tab.filterRules = []
+                                    await tab.clearSearch()
+                                }
+                            }
+                            .buttonStyle(.borderless)
+                            .tint(theme.accent)
+                        }
+                    } else {
+                        Text("No rows").foregroundStyle(theme.textMuted)
+                    }
                 }
             }
             .overlay {
@@ -189,10 +208,6 @@ struct TableTabView: View {
                 Button { ui.showingStructure = true } label: { Image(systemName: "list.bullet.rectangle") }
                     .help("Structure (⌘I)")
             }
-            Button { ui.showingFilter.toggle() } label: {
-                Image(systemName: tab.appliedFilter == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-            }
-            .help("Filter (⌘F)")
             if tab.isEditable {
                 Button {
                     ImportCSVAction.run(session: session, into: tableInfo, ui: ui, model: model)

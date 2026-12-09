@@ -243,7 +243,8 @@ public final class ConnectionSession: Identifiable {
                 case .table(let t):
                     .table(WorkspaceSnapshot.TableState(
                         schema: t.schema, name: t.name, kind: t.kind, orderBy: t.orderBy, orderDesc: t.orderDesc,
-                        pageSize: t.pageSize, filterRules: t.filterRules))
+                        pageSize: t.pageSize, filterRules: t.filterRules,
+                        quickSearch: t.quickSearch.isEmpty ? nil : t.quickSearch))
                 }
             })
     }

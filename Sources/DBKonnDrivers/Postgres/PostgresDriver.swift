@@ -76,6 +76,7 @@ public actor PostgresDriver: DatabaseConnection {
 
     public func execute(sql: String, binds: [RowValue]) async throws -> QueryResult {
         guard !closed else { throw DBKonnError.connection("The Postgres connection is closed") }
+        guard !connection.isClosed else { throw DBKonnError.connectionLostBeforeSending }
         var bindings = PostgresBindings(capacity: binds.count)
         for value in binds {
             switch value {

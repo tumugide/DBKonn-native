@@ -45,13 +45,22 @@ public actor MySQLDriver: DatabaseConnection {
         let database = config.database ?? ""
 
         let open: @Sendable () async throws -> MySQLConnection = {
-            let address = try await endpoint.resolve()
             do {
-                return try await MySQLConnection.connect(
-                    to: address, username: username, database: database, password: password,
-                    tlsConfiguration: tls, serverHostname: endpoint.serverName, logger: logger,
-                    on: MultiThreadedEventLoopGroup.singleton.any()
-                ).get()
+                return try await endpoint.connectToFirstReachable { address in
+                    do {
+                        return try await Self.handshake(
+                            address, username: username, database: database, password: password,
+                            tls: tls, serverHostname: endpoint.serverName, logger: logger)
+                    } catch where policy == .prefer && tls != nil && Self.isTLSFailure(error) {
+                        // `prefer` means what it means in libpq and the MySQL
+                        // CLI: a TLS handshake the server cannot complete
+                        // (old TLS versions, odd certificates) falls back to
+                        // plaintext instead of failing the connection.
+                        return try await Self.handshake(
+                            address, username: username, database: database, password: password,
+                            tls: nil, serverHostname: endpoint.serverName, logger: logger)
+                    }
+                }
             } catch {
                 throw Self.connectError(error, endpoint: endpoint)
             }
@@ -73,6 +82,31 @@ public actor MySQLDriver: DatabaseConnection {
         }
     }
 
+    /// The handshake has no timeout of its own: a server (or tunnel) that
+    /// accepts the socket and then says nothing would hang it forever.
+    static let handshakeTimeout: Duration = .seconds(20)
+
+    private static func handshake(
+        _ address: SocketAddress, username: String, database: String, password: String?,
+        tls: TLSConfiguration?, serverHostname: String?, logger: Logger
+    ) async throws -> MySQLConnection {
+        try await Deadline.run(
+            handshakeTimeout,
+            onTimeout: ChannelError.connectTimeout(.seconds(Int64(handshakeTimeout.components.seconds))),
+            abandoned: { connection in try? await connection.close().get() }
+        ) {
+            try await MySQLConnection.connect(
+                to: address, username: username, database: database, password: password,
+                tlsConfiguration: tls, serverHostname: serverHostname, logger: logger,
+                on: MultiThreadedEventLoopGroup.singleton.any()
+            ).get()
+        }
+    }
+
+    private static func isTLSFailure(_ error: any Error) -> Bool {
+        error is NIOSSLError || error is BoringSSLError
+    }
+
     private static func usesTLS(_ connection: MySQLConnection) async -> Bool {
         (try? await connection.channel.pipeline.handler(type: NIOSSLClientHandler.self).get()) != nil
     }
@@ -81,6 +115,7 @@ public actor MySQLDriver: DatabaseConnection {
 
     public func execute(sql: String, binds: [RowValue]) async throws -> QueryResult {
         guard !closed else { throw DBKonnError.connection("The MySQL connection is closed") }
+        guard !connection.isClosed else { throw DBKonnError.connectionLostBeforeSending }
         let clock = ContinuousClock()
         let start = clock.now
         let raw: MySQLRawResult
@@ -126,30 +161,42 @@ public actor MySQLDriver: DatabaseConnection {
         if let error = error as? DBKonnError { return error }
         if let error = error as? MySQLError {
             switch error {
-            case .closed: return .connection("The connection to the server was lost")
+            case .closed: return .connectionLost()
             case .server(let packet): return .query("\(packet.errorMessage) (MySQL \(packet.errorCode.rawValue))")
             default: return .driver(error.message)
             }
         }
         if error is ChannelError || error is IOError {
-            return .connection("The connection to the server was lost: \(error)")
+            return .connectionLost("\(error)")
         }
         return .driver(String(describing: error))
     }
 
     private static func connectError(_ error: any Error, endpoint: Endpoint) -> DBKonnError {
         if let error = error as? DBKonnError { return error }
+        let place = "\(endpoint.host):\(endpoint.port)"
         if let error = error as? MySQLError {
             switch error {
             case .server(let packet): return .connection(packet.errorMessage)
             case .unsupportedAuthPlugin(let name):
-                return .connection("The server asked for the \(name) authentication plugin, which DBKonn does not support")
+                return .connection("""
+                    The server asked for the \(name) authentication plugin, which DBKonn does not support. \
+                    Use caching_sha2_password (MySQL) or mysql_native_password (MariaDB) for this user.
+                    """)
+            case .secureConnectionRequired:
+                return .connection("The server only accepts this login over TLS. Set SSL mode to Prefer or Require.")
             default: return .connection(error.message)
             }
         }
         if let error = error as? NIOSSLError { return .tls("TLS handshake failed: \(error)") }
         if let error = error as? BoringSSLError { return .tls("TLS handshake failed: \(error)") }
-        return .connection("Could not connect to \(endpoint.host):\(endpoint.port): \(error)")
+        if case ChannelError.connectTimeout? = error as? ChannelError {
+            return .connection("Timed out connecting to \(place). Check the host, the port, and any firewall or VPN in between.")
+        }
+        if error is NIOConnectionError {
+            return .connection("Could not connect to \(place): the connection was refused. Is MySQL running and listening on this port?")
+        }
+        return .connection("Could not connect to \(place): \(error)")
     }
 
     // MARK: - Cancellation and lifecycle

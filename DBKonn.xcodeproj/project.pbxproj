@@ -20,8 +20,11 @@
 		5D22C618137E8CB57AEB5966 /* SchemaSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1D4213FE9CEEF2E7C68B57BB /* SchemaSidebar.swift */; };
 		5D829DA2BA4A7DE1DF8A3819 /* ImportExport.swift in Sources */ = {isa = PBXBuildFile; fileRef = 18651B09CC863399DC95FFBC /* ImportExport.swift */; };
 		5DB8C3652F4B3D8409CE25E9 /* Sheets.swift in Sources */ = {isa = PBXBuildFile; fileRef = BAC84A0EC1748D68D995CC38 /* Sheets.swift */; };
+		5FBC5B355349C30013311063 /* ConnectionSidebar.swift in Sources */ = {isa = PBXBuildFile; fileRef = A09F62CB8F1C64B26E7C94BB /* ConnectionSidebar.swift */; };
+		63906DB1E5DDD5B0341E4104 /* RowSearchBar.swift in Sources */ = {isa = PBXBuildFile; fileRef = 9E1DBA642FCD11047797E3F3 /* RowSearchBar.swift */; };
 		65EBE41223EA7FB108B2D643 /* QueryTabView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1933C4C8299ACD7BD220AF03 /* QueryTabView.swift */; };
 		73CA212493F24BC87F745F8F /* ConnectionEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 27FB9CF626BD3243EBAAB720 /* ConnectionEditor.swift */; };
+		BA271AB5323BA93933A6194B /* BackupSheet.swift in Sources */ = {isa = PBXBuildFile; fileRef = 3BB51C9D9DABEF3DD4EE2E95 /* BackupSheet.swift */; };
 		C6146C6F9FF54C9618A2D88C /* Updater.swift in Sources */ = {isa = PBXBuildFile; fileRef = 62E6E2DCBD92C919F92F7EBF /* Updater.swift */; };
 		D03F7C1393A58DBE68DC7945 /* DBKonnCore in Frameworks */ = {isa = PBXBuildFile; productRef = 4E43E319E289DF14A816A57F /* DBKonnCore */; };
 		D8BD07F1168CF803B4D7B50D /* Commands.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2E55C21B23C84B401B28976B /* Commands.swift */; };
@@ -39,11 +42,14 @@
 		27FB9CF626BD3243EBAAB720 /* ConnectionEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionEditor.swift; sourceTree = "<group>"; };
 		2E55C21B23C84B401B28976B /* Commands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Commands.swift; sourceTree = "<group>"; };
 		3280BC62F4BFA690B1D34CC5 /* DataGrid.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DataGrid.swift; sourceTree = "<group>"; };
+		3BB51C9D9DABEF3DD4EE2E95 /* BackupSheet.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackupSheet.swift; sourceTree = "<group>"; };
 		3E6BCF0C5221E0FD1A1AB30B /* DBKonn-native */ = {isa = PBXFileReference; lastKnownFileType = folder; name = "DBKonn-native"; path = .; sourceTree = SOURCE_ROOT; };
 		5E9809B0708D47D05FDF7E27 /* DBKonn.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = DBKonn.app; sourceTree = BUILT_PRODUCTS_DIR; };
 		62E6E2DCBD92C919F92F7EBF /* Updater.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Updater.swift; sourceTree = "<group>"; };
 		82B8D01CBCBF7D4D2CA374C7 /* DBKonnApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DBKonnApp.swift; sourceTree = "<group>"; };
 		9E03EB956015153CC45CED5B /* AppIcon.icns */ = {isa = PBXFileReference; lastKnownFileType = image.icns; path = AppIcon.icns; sourceTree = "<group>"; };
+		9E1DBA642FCD11047797E3F3 /* RowSearchBar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RowSearchBar.swift; sourceTree = "<group>"; };
+		A09F62CB8F1C64B26E7C94BB /* ConnectionSidebar.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ConnectionSidebar.swift; sourceTree = "<group>"; };
 		BAC84A0EC1748D68D995CC38 /* Sheets.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Sheets.swift; sourceTree = "<group>"; };
 		C3B0836DC0BB034D11FDA547 /* Theme.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Theme.swift; sourceTree = "<group>"; };
 		C9C2B4FD6CE9B2F75DC96959 /* TableTabView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TableTabView.swift; sourceTree = "<group>"; };
@@ -79,9 +85,11 @@
 		227FB41FCCB36D9F62682AFF /* Views */ = {
 			isa = PBXGroup;
 			children = (
+				A09F62CB8F1C64B26E7C94BB /* ConnectionSidebar.swift */,
 				D739BE77FF46ACB34DBA96F8 /* MainView.swift */,
 				1933C4C8299ACD7BD220AF03 /* QueryTabView.swift */,
 				074169228691F7DE81E80B68 /* RecordEditor.swift */,
+				9E1DBA642FCD11047797E3F3 /* RowSearchBar.swift */,
 				1D4213FE9CEEF2E7C68B57BB /* SchemaSidebar.swift */,
 				C9C2B4FD6CE9B2F75DC96959 /* TableTabView.swift */,
 				F2F26F60E69B050787D141D0 /* ViewState.swift */,
@@ -165,6 +173,7 @@
 		F24EE414670AA0CBF250D36C /* Sheets */ = {
 			isa = PBXGroup;
 			children = (
+				3BB51C9D9DABEF3DD4EE2E95 /* BackupSheet.swift */,
 				27FB9CF626BD3243EBAAB720 /* ConnectionEditor.swift */,
 				18651B09CC863399DC95FFBC /* ImportExport.swift */,
 				BAC84A0EC1748D68D995CC38 /* Sheets.swift */,
@@ -251,14 +260,17 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BA271AB5323BA93933A6194B /* BackupSheet.swift in Sources */,
 				D8BD07F1168CF803B4D7B50D /* Commands.swift in Sources */,
 				73CA212493F24BC87F745F8F /* ConnectionEditor.swift in Sources */,
+				5FBC5B355349C30013311063 /* ConnectionSidebar.swift in Sources */,
 				1CAC2D1F764F7ECC50D3B93C /* DBKonnApp.swift in Sources */,
 				E205ABDBB0AF2145E26FA0C6 /* DataGrid.swift in Sources */,
 				5D829DA2BA4A7DE1DF8A3819 /* ImportExport.swift in Sources */,
 				42338755D712D112978226C0 /* MainView.swift in Sources */,
 				65EBE41223EA7FB108B2D643 /* QueryTabView.swift in Sources */,
 				F1D567751E06440E9DB8E046 /* RecordEditor.swift in Sources */,
+				63906DB1E5DDD5B0341E4104 /* RowSearchBar.swift in Sources */,
 				3BDF7C8B180776CEA8D22D0E /* SQLEditor.swift in Sources */,
 				5D22C618137E8CB57AEB5966 /* SchemaSidebar.swift in Sources */,
 				5DB8C3652F4B3D8409CE25E9 /* Sheets.swift in Sources */,

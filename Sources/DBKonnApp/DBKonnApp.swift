@@ -25,6 +25,13 @@ struct DBKonnApp: App {
                     await model.loadConnections()
                     await model.restoreWorkspace()
                     model.startBackgroundRefresh()
+                    // A Mac that slept wakes to sockets the servers have long
+                    // dropped. Check every session now, before the first click
+                    // hangs on one.
+                    let wakes = NSWorkspace.shared.notificationCenter.notifications(named: NSWorkspace.didWakeNotification)
+                    for await _ in wakes {
+                        await model.keepSessionsAlive()
+                    }
                 }
         }
         .windowToolbarStyle(.unifiedCompact)
@@ -44,15 +51,23 @@ final class UIState {
     var editingConnection: ConnectionConfig?
     var ddl: (title: String, text: String)?
     var showingStructure = false
+    /// The advanced rule builder under the search row.
     var showingFilter = false
+    /// Bumped by ⌘F; the table's search field takes focus when it changes.
+    var searchFocusRequest = 0
     var showingHistory = false
     var showingCreateDatabase = false
     var importingCSV: CSVImportRequest?
+    var backupMode: BackupMode?
 
     /// Panel visibility, kept across launches. Full screen itself is the
     /// window's own (⌃⌘F, the green button); these hide panels in or out of it.
     var showingConnectionRail = UIState.flag(Keys.rail) {
         didSet { UserDefaults.standard.set(showingConnectionRail, forKey: Keys.rail) }
+    }
+    /// The connection list shows names and hosts, not just avatars.
+    var connectionRailExpanded = UIState.flag(Keys.railExpanded, default: false) {
+        didSet { UserDefaults.standard.set(connectionRailExpanded, forKey: Keys.railExpanded) }
     }
     var showingSidebar = UIState.flag(Keys.sidebar) {
         didSet { UserDefaults.standard.set(showingSidebar, forKey: Keys.sidebar) }
@@ -61,10 +76,11 @@ final class UIState {
     private enum Keys {
         static let rail = "showConnectionRail"
         static let sidebar = "showSchemaSidebar"
+        static let railExpanded = "connectionRailExpanded"
     }
 
-    private static func flag(_ key: String) -> Bool {
-        UserDefaults.standard.object(forKey: key) as? Bool ?? true
+    private static func flag(_ key: String, default fallback: Bool = true) -> Bool {
+        UserDefaults.standard.object(forKey: key) as? Bool ?? fallback
     }
 }
 

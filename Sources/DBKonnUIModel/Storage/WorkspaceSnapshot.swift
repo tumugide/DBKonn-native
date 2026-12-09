@@ -32,6 +32,8 @@ public struct WorkspaceSnapshot: Codable, Sendable, Equatable {
         public var orderDesc: Bool
         public var pageSize: Int
         public var filterRules: [FilterRule]
+        /// Absent in workspaces saved before the search field existed.
+        public var quickSearch: QuickSearch?
     }
 
     /// `workspace.json` in Application Support.

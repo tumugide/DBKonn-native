@@ -9,15 +9,8 @@ public let browseTimeout: Duration = .seconds(60)
 public func withTimeout<T: Sendable>(
     _ label: String, limit: Duration = browseTimeout, _ body: @escaping @Sendable () async throws -> T
 ) async throws -> T {
-    try await withThrowingTaskGroup(of: T.self) { group in
-        group.addTask { try await body() }
-        group.addTask {
-            try await Task.sleep(for: limit)
-            throw DBKonnError.connection("Timed out after \(limit.components.seconds)s: \(label)")
-        }
-        defer { group.cancelAll() }
-        return try await group.next()!
-    }
+    try await Deadline.run(
+        limit, onTimeout: DBKonnError.connection("Timed out after \(limit.components.seconds)s: \(label)"), body)
 }
 
 extension Error {

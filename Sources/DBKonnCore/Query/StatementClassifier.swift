@@ -33,7 +33,7 @@ public enum StatementClassifier {
 
     /// Trim leading whitespace and SQL line (`-- …`) / block (`/* … */`)
     /// comments from the front of a statement.
-    static func stripLeadingNoise(_ sql: String) -> Substring {
+    public static func stripLeadingNoise(_ sql: String) -> Substring {
         var s = sql[...].drop(while: { $0.isWhitespace || $0.isNewline })
         while true {
             if s.hasPrefix("--") {

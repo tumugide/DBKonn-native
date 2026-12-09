@@ -1,0 +1,36 @@
+--- a/Sources/MySQLNIO/MySQLConnection.swift	2026-12-09 14:10:10
++++ b/Sources/MySQLNIO/MySQLConnection.swift	2026-12-09 14:12:25
+@@ -107,6 +107,10 @@
+     init() { }
+     
+     func errorCaught(context: ChannelHandlerContext, error: any Error) {
+-        assertionFailure("uncaught error: \(error)")
++        // DBKonn patch: MySQL 8.0.24+ sends an error packet before closing an
++        // idle session (wait_timeout), which lands here. Upstream asserted,
++        // crashing debug builds; the session is closing anyway, and the next
++        // command reports `MySQLError.closed`.
++        context.close(promise: nil)
+     }
+ }
+--- a/Sources/MySQLNIO/MySQLConnectionHandler.swift	2026-12-09 14:10:10
++++ b/Sources/MySQLNIO/MySQLConnectionHandler.swift	2026-12-09 14:10:29
+@@ -158,8 +158,17 @@
+         let hash: ByteBuffer
+         switch authPluginName {
+         case "caching_sha2_password":
+-            let seed = authPluginData
+-            hash = xor(sha256(password), sha256(sha256(sha256(password)), seed))
++            // DBKonn patch: the scramble is 20 bytes. HandshakeV10 hands over
++            // the 21 it read, NUL terminator included, which broke the fast
++            // path every time and garbled the RSA-encrypted password when it
++            // was 20 bytes or longer. See VENDORED.md.
++            var seed = authPluginData
++            if seed.readableBytes > 20 { seed = seed.getSlice(at: seed.readerIndex, length: 20)! }
++            // DBKonn patch: an empty password is an empty response, as in
++            // libmysqlclient; a scramble of "" is never accepted on the fast path.
++            hash = password.readableBytes == 0
++                ? ByteBuffer()
++                : xor(sha256(password), sha256(sha256(sha256(password)), seed))
+             saveSeed = seed.getBytes(at: 0, length: seed.readableBytes) ?? []
+             self.logger.trace("Generated scrambled hash for caching_sha2_password")
+         case "mysql_native_password":

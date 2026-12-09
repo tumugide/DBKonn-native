@@ -32,3 +32,27 @@ extension DBKonnError: LocalizedError {
         }
     }
 }
+
+// MARK: - Connection loss
+
+extension DBKonnError {
+    /// How every network driver words a session that died under it. The
+    /// reconnecting wrapper recognises losses by this prefix.
+    public static let connectionLostPrefix = "The connection to the server was lost"
+
+    public static func connectionLost(_ detail: String? = nil) -> DBKonnError {
+        .connection(connectionLostPrefix + (detail.map { ": \($0)" } ?? ""))
+    }
+
+    /// The session was already gone when a statement was about to be sent,
+    /// so the statement certainly did not run and is safe to retry.
+    public static let connectionLostBeforeSending = DBKonnError.connection(
+        connectionLostPrefix + " before the statement was sent")
+
+    /// Whether the session is gone (as opposed to the server rejecting a
+    /// statement or a login), so a fresh connection may succeed.
+    public var isConnectionLoss: Bool {
+        guard case .connection(let message) = self else { return false }
+        return message.hasPrefix(Self.connectionLostPrefix) || message.hasSuffix("connection is closed")
+    }
+}

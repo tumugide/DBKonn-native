@@ -3,6 +3,8 @@ import Foundation
 import Logging
 import NIOConcurrencyHelpers
 import NIOCore
+import NIOSSL
+import NIOPosix
 import TDSNIO
 
 /// SQL Server over a single `TDSConnection`.
@@ -32,50 +34,87 @@ public actor MSSQLDriver: DatabaseConnection {
     public init(config: ConnectionConfig, tunnel: SSHTunnel? = nil) async throws {
         self.tunnel = tunnel
         let endpoint = Endpoint(config: config, tunnel: tunnel)
-
-        let tls: TDSConnection.Configuration.TLS
-        switch Self.policy(for: config) {
-        case .disabled:
-            tls = .disable
-        case .prefer:
-            tls = .prefer(try TLSContextFactory.context(.prefer, identity: nil)!)
-        case let policy:
-            tls = .require(try TLSContextFactory.context(policy, identity: config.resolvedClientIdentity)!)
-        }
-
-        var configuration = TDSConnection.Configuration(
-            host: endpoint.host, port: endpoint.port,
-            username: config.username ?? "sa", password: config.password ?? "",
-            database: config.database, tls: tls,
-            applicationName: "DBKonn", clientHostName: Self.shortHostName())
-        configuration.options.connectTimeout = .seconds(15)
-        configuration.options.tlsServerName = endpoint.serverName
         let flag = NIOLockedValueBox(false)
-        configuration.options.envChangeHandler = { change in
-            switch change.type {
-            case 8: flag.withLockedValue { $0 = true }  // begin transaction
-            case 9, 10, 17: flag.withLockedValue { $0 = false }  // commit, rollback, ended
-            default: break
+        transactionFlag = flag
+        connection = try await Self.login(config: config, endpoint: endpoint, transactionFlag: flag)
+    }
+
+    private static func login(
+        config: ConnectionConfig, endpoint: Endpoint, transactionFlag flag: NIOLockedValueBox<Bool>
+    ) async throws -> TDSConnection {
+        let policy = config.resolvedTLS
+        let logger = {
+            var logger = Logger(label: "dbkonn.mssql")
+            logger.logLevel = .warning
+            return logger
+        }()
+        let id = nextID()
+        let hostName = shortHostName()
+
+        @Sendable func open(_ tls: TDSConnection.Configuration.TLS) async throws -> TDSConnection {
+            var configuration = TDSConnection.Configuration(
+                host: endpoint.host, port: endpoint.port,
+                username: config.username ?? "sa", password: config.password ?? "",
+                database: config.database.flatMap { $0.isEmpty ? nil : $0 }, tls: tls,
+                applicationName: "DBKonn", clientHostName: hostName)
+            configuration.options.connectTimeout = .seconds(15)
+            configuration.options.tlsServerName = endpoint.serverName
+            configuration.options.envChangeHandler = { change in
+                switch change.type {
+                case 8: flag.withLockedValue { $0 = true }  // begin transaction
+                case 9, 10, 17: flag.withLockedValue { $0 = false }  // commit, rollback, ended
+                default: break
+                }
+            }
+            let ready = configuration
+            return try await Deadline.run(
+                loginTimeout, onTimeout: DBKonnError.connection("""
+                    Timed out logging in to \(endpoint.host):\(endpoint.port). Check the host, the port, \
+                    and any firewall or VPN in between.
+                    """),
+                abandoned: { connection in try? await connection.close() }
+            ) {
+                try await TDSConnection.connect(configuration: ready, id: id, logger: logger)
             }
         }
-        transactionFlag = flag
 
-        var logger = Logger(label: "dbkonn.mssql")
-        logger.logLevel = .warning
         do {
-            connection = try await TDSConnection.connect(
-                configuration: configuration, id: Self.nextID(), logger: logger)
+            switch policy {
+            case .disabled:
+                return try await open(.disable)
+            case .prefer:
+                do {
+                    return try await open(.prefer(try TLSContextFactory.context(.prefer, identity: nil)!))
+                } catch where isTLSFailure(error) {
+                    // As in libpq and the MySQL CLI, `prefer` falls back to
+                    // plaintext when the TLS handshake itself fails. A server
+                    // that forces encryption refuses that with its own error.
+                    return try await open(.disable)
+                }
+            default:
+                // `require` encrypts without verifying the certificate, like
+                // SqlClient's TrustServerCertificate=true and every other
+                // engine here: SQL Server's own self-signed certificate is the
+                // common case. Verification is the Verify CA / Verify Full
+                // options' job.
+                return try await open(
+                    .require(try TLSContextFactory.context(policy, identity: config.resolvedClientIdentity)!))
+            }
         } catch {
-            throw Self.connectError(error, endpoint: endpoint)
+            throw connectError(error, endpoint: endpoint)
         }
     }
 
-    /// The Rust driver verified the certificate chain whenever `require` was
-    /// chosen, even without a CA file (rustls has no "encrypt but trust
-    /// anything" mode). Keep that: `require` on SQL Server means verified.
-    private static func policy(for config: ConnectionConfig) -> TLSVerification {
-        let policy = config.resolvedTLS
-        return policy == .require ? .verifyFull(caCertPath: nil) : policy
+    /// TCP connect plus prelogin, TLS and LOGIN7. Azure's routing redirect
+    /// counts as one login.
+    static let loginTimeout: Duration = .seconds(30)
+
+    private static func isTLSFailure(_ error: any Error) -> Bool {
+        if error is NIOSSLError || error is BoringSSLError { return true }
+        if let tds = error as? TDSSQLError, let underlying = tds.underlying {
+            return underlying is NIOSSLError || underlying is BoringSSLError
+        }
+        return false
     }
 
     private static let idCounter = LockedCounter()
@@ -94,6 +133,7 @@ public actor MSSQLDriver: DatabaseConnection {
 
     public func execute(sql: String, binds: [RowValue]) async throws -> QueryResult {
         guard !closed else { throw DBKonnError.connection("The SQL Server connection is closed") }
+        guard !connection.isClosed else { throw DBKonnError.connectionLostBeforeSending }
         var bindings = TDSBindings()
         for (index, value) in binds.enumerated() {
             bindings.append(Self.tdsData(value), name: "@p\(index + 1)")
@@ -151,18 +191,32 @@ public actor MSSQLDriver: DatabaseConnection {
         switch tds.code {
         case .requestCancelled: return .query("Query cancelled")
         case .clientClosedConnection, .connectionError:
-            return .connection("The connection to the server was lost\(tds.underlying.map { ": \($0)" } ?? "")")
+            return .connectionLost(tds.underlying.map { "\($0)" })
         default: return .driver("\(tds.code)\(tds.underlying.map { ": \($0)" } ?? "")")
         }
     }
 
     private static func connectError(_ error: any Error, endpoint: Endpoint) -> DBKonnError {
         if let error = error as? DBKonnError { return error }
+        let place = "\(endpoint.host):\(endpoint.port)"
         guard let tds = error as? TDSSQLError else {
-            return .connection("Could not connect to \(endpoint.host):\(endpoint.port): \(error)")
+            return .connection("Could not connect to \(place): \(error)")
         }
         if let info = tds.serverInfo { return .connection(serverMessage(info, all: tds.serverErrors)) }
-        return .connection("Could not connect to \(endpoint.host):\(endpoint.port)\(tds.underlying.map { ": \($0)" } ?? "")")
+        let underlying = tds.underlying
+        if underlying is NIOSSLError || underlying is BoringSSLError {
+            return .tls("""
+                TLS handshake with \(place) failed: \(underlying!). If the server uses a self-signed \
+                certificate, choose SSL mode Prefer or Require without CA verification.
+                """)
+        }
+        if underlying is NIOConnectionError || "\(underlying.map { "\($0)" } ?? "")".contains("refused") {
+            return .connection("""
+                Could not connect to \(place): the connection was refused. Is SQL Server running with TCP/IP \
+                enabled on this port? For a named instance, enter host\\INSTANCE.
+                """)
+        }
+        return .connection("Could not connect to \(place)\(underlying.map { ": \($0)" } ?? "")")
     }
 
     /// SQL Server often sends several errors for one failure (the real one,

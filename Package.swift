@@ -47,7 +47,8 @@ let package = Package(
     ],
     dependencies: [
         .package(url: "https://github.com/vapor/postgres-nio.git", from: "1.33.1"),
-        .package(url: "https://github.com/vapor/mysql-nio.git", from: "1.9.1"),
+        // Vendored with a login fix for caching_sha2_password — see Vendor/mysql-nio/VENDORED.md.
+        .package(path: "Vendor/mysql-nio"),
         // SQL Server. Vendored with a one-function patch because upstream does
         // not compile against current postgres-nio — see Vendor/tds-nio/VENDORED.md.
         .package(path: "Vendor/tds-nio"),
@@ -112,6 +113,7 @@ let package = Package(
             name: "DBKonnDriversTests",
             dependencies: [
                 "DBKonnDrivers",
+                "DBKonnUIModel",
                 .product(name: "PostgresNIO", package: "postgres-nio"),
                 .product(name: "MySQLNIO", package: "mysql-nio"),
                 .product(name: "TDSNIO", package: "tds-nio"),

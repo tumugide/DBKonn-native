@@ -150,7 +150,13 @@ public final class AppModel {
         status = "Connecting to \(config.name)…"
         defer { connecting.remove(config.id) }
         let resolved = try await withSecrets(config)
-        let connection = try await registry.connect(resolved)
+        let registry = self.registry
+        // Over SSH the connect may wait on the user to confirm a new host
+        // key; otherwise nothing legitimate takes this long, and a spinner
+        // that never stops is worse than an error that says why.
+        let connection = try await withTimeout("connecting to \(config.displayDescription)", limit: Self.connectLimit(config)) {
+            try await registry.connect(resolved)
+        }
         let session = ConnectionSession(config: config, connection: connection, app: self)
         sessions.append(session)
         activeSessionID = session.id
@@ -164,16 +170,21 @@ public final class AppModel {
         do {
             let resolved = try await withSecrets(config)
             let connector = self.connector
-            // Over SSH the connect may wait on the user to confirm a new host
-            // key; the tunnel has its own login timeout for the rest.
-            let limit: Duration = config.ssh == nil ? .seconds(30) : .seconds(300)
-            let connection = try await withTimeout("connect", limit: limit) { try await connector(resolved) }
+            let connection = try await withTimeout("connect", limit: Self.connectLimit(config)) {
+                try await connector(resolved)
+            }
             try await connection.testConnection()
             await connection.close()
             return .success(())
         } catch {
             return .failure(error)
         }
+    }
+
+    /// Over SSH the connect may wait on the user to confirm a new host key;
+    /// the tunnel has its own login timeout for the rest.
+    static func connectLimit(_ config: ConnectionConfig) -> Duration {
+        config.ssh == nil ? .seconds(45) : .seconds(300)
     }
 
     public func disconnect(_ session: ConnectionSession) async {
@@ -292,7 +303,18 @@ public final class AppModel {
                 try? await Task.sleep(for: Self.backgroundRefreshInterval)
                 guard let self, !Task.isCancelled else { return }
                 await activeSession?.backgroundRefresh()
+                await keepSessionsAlive()
                 saveWorkspace()
+            }
+        }
+    }
+
+    /// Ping idle sessions so servers and NAT boxes do not drop them, and
+    /// replace any that died (a Mac that slept wakes to dead sockets).
+    public func keepSessionsAlive() async {
+        for session in sessions where !session.isBusy {
+            if let connection = session.connection as? any KeepAlive {
+                await connection.keepAlive()
             }
         }
     }

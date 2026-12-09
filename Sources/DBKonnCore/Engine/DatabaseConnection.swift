@@ -152,3 +152,10 @@ extension DatabaseConnection {
         }
     }
 }
+
+/// A connection that can be kept warm between uses: pinged when idle, and
+/// replaced if the ping finds it dead. TablePlus' "keep connection alive"
+/// does the same every 30 seconds.
+public protocol KeepAlive: Sendable {
+    func keepAlive() async
+}

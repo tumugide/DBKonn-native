@@ -60,6 +60,11 @@ struct DBKonnCommands: Commands {
                 ui.showingConnectionRail.toggle()
             }
             .keyboardShortcut("k", modifiers: [.control, .command])
+            Button(ui.connectionRailExpanded ? "Collapse Connection List" : "Expand Connection List") {
+                if !ui.showingConnectionRail { ui.showingConnectionRail = true }
+                ui.connectionRailExpanded.toggle()
+            }
+            .keyboardShortcut("l", modifiers: [.control, .command])
             Button(focusMode ? "Exit Focus Mode" : "Focus Mode") {
                 let show = focusMode
                 ui.showingSidebar = show
@@ -91,8 +96,11 @@ struct DBKonnCommands: Commands {
             }
             .keyboardShortcut("r")
             .disabled(session == nil)
-            Button("Filter Rows") { ui.showingFilter.toggle() }
+            Button("Search Rows") { ui.searchFocusRequest += 1 }
                 .keyboardShortcut("f")
+                .disabled(tableTab == nil)
+            Button(ui.showingFilter ? "Hide Advanced Filters" : "Advanced Filters…") { ui.showingFilter.toggle() }
+                .keyboardShortcut("f", modifiers: [.command, .shift])
                 .disabled(tableTab == nil)
             Button("Table Structure…") { ui.showingStructure = true }
                 .keyboardShortcut("i")
@@ -104,6 +112,12 @@ struct DBKonnCommands: Commands {
                 .disabled(session?.isInTransaction != true)
             Button("Rollback") { Task { await session?.rollback() } }
                 .disabled(session?.isInTransaction != true)
+            Divider()
+            Button("Back Up Database…") { ui.backupMode = .backup }
+                .keyboardShortcut("b", modifiers: [.command, .option])
+                .disabled(session == nil)
+            Button("Restore Database…") { ui.backupMode = .restore }
+                .disabled(session == nil)
             Divider()
             Button("Create Database…") { ui.showingCreateDatabase = true }
                 .disabled(session == nil || session?.engine.supportsCreateDatabase != true)

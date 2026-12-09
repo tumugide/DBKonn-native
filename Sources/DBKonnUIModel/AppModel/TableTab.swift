@@ -29,6 +29,8 @@ public final class TableTab: Identifiable {
     public var orderBy: String?
     public var orderDesc = false
     public var filterRules: [FilterRule] = []
+    /// The search field above the grid. Combined with ``filterRules``.
+    public var quickSearch = QuickSearch()
     public private(set) var appliedFilter: RowFilter?
 
     /// Page sizes offered in the footer. The last loads everything up to the
@@ -75,9 +77,8 @@ public final class TableTab: Identifiable {
             self.error = error.userMessage
         }
         // A restored filter compiles once the column types are known.
-        if appliedFilter == nil, !filterRules.isEmpty {
-            let types = Dictionary(columns.map { ($0.name, $0.dataType) }, uniquingKeysWith: { a, _ in a })
-            appliedFilter = WhereCompiler.compile(filterRules, engine: engine, columnTypes: types)
+        if appliedFilter == nil, !filterRules.isEmpty || !quickSearch.isEmpty {
+            appliedFilter = compiledFilter()
         }
         await reload()
     }
@@ -92,6 +93,7 @@ public final class TableTab: Identifiable {
             pageSize = state.pageSize
         }
         filterRules = state.filterRules
+        quickSearch = state.quickSearch ?? QuickSearch()
     }
 
     /// Re-fetch the current page and the row count.
@@ -126,9 +128,18 @@ public final class TableTab: Identifiable {
         await reload()
     }
 
-    public func applyFilter() async {
+    private func compiledFilter() -> RowFilter? {
         let types = Dictionary(columns.map { ($0.name, $0.dataType) }, uniquingKeysWith: { a, _ in a })
-        appliedFilter = WhereCompiler.compile(filterRules, engine: engine, columnTypes: types)
+        return WhereCompiler.compile(filterRules, engine: engine, columnTypes: types, search: quickSearch, columns: columns)
+    }
+
+    /// Re-run with the current search and rules. Skips the round-trip when
+    /// nothing changed, so a debounced keystroke that lands on the same text
+    /// costs nothing.
+    public func applyFilter() async {
+        let filter = compiledFilter()
+        guard filter != appliedFilter || error != nil else { return }
+        appliedFilter = filter
         page = 0
         await reload()
     }
@@ -138,8 +149,23 @@ public final class TableTab: Identifiable {
         await applyFilter()
     }
 
+    public func clearSearch() async {
+        quickSearch.text = ""
+        await applyFilter()
+    }
+
+    /// Rules that actually filter: a column picked, and a value unless the
+    /// operator takes none. The rule builder starts with a blank one.
+    public var activeFilterRules: [FilterRule] {
+        filterRules.filter { !$0.column.isEmpty && ($0.op.isNullary || !$0.value.trimmingCharacters(in: .whitespaces).isEmpty) }
+    }
+
+    /// Whether the search or the rules are narrowing the rows.
+    public var isFiltered: Bool { appliedFilter != nil }
+
     /// Show only rows whose `column` equals `value` — foreign-key click-through.
     public func filter(column: String, equals value: RowValue) async {
+        quickSearch.text = ""
         filterRules = [FilterRule(column: column, op: value.isNull ? .isNull : .equal, value: value.displayText)]
         await applyFilter()
     }

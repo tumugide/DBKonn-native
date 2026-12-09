@@ -52,6 +52,42 @@ public struct FilterRule: Identifiable, Codable, Equatable, Sendable {
     }
 }
 
+/// The search field above every table: type, and matching rows appear.
+///
+/// The rule builder below it speaks SQL (`LIKE`, `IS NULL`, `IN`); this
+/// speaks the way people look for a row. It searches every column unless one
+/// is picked, ignores case, and matches part of the value unless told
+/// otherwise.
+public struct QuickSearch: Codable, Equatable, Sendable {
+    public enum Match: String, Codable, CaseIterable, Sendable, Identifiable {
+        case contains, equals, startsWith, endsWith
+
+        public var id: String { rawValue }
+        public var label: String {
+            switch self {
+            case .contains: "Contains"
+            case .equals: "Equals"
+            case .startsWith: "Starts with"
+            case .endsWith: "Ends with"
+            }
+        }
+    }
+
+    public var text: String
+    /// `nil` searches every column that has text to search.
+    public var column: String?
+    public var match: Match
+
+    public init(text: String = "", column: String? = nil, match: Match = .contains) {
+        self.text = text
+        self.column = column
+        self.match = match
+    }
+
+    public var term: String { text.trimmingCharacters(in: .whitespacesAndNewlines) }
+    public var isEmpty: Bool { term.isEmpty }
+}
+
 /// Compiles filter rules into a ``RowFilter``.
 ///
 /// The Rust/TypeScript compiler quoted every value into the SQL text. This
@@ -60,7 +96,8 @@ public struct FilterRule: Identifiable, Codable, Equatable, Sendable {
 /// — and the result still passes the `WHERE` guard, as a second layer.
 public enum WhereCompiler {
     public static func compile(
-        _ rules: [FilterRule], engine: DbEngine, columnTypes: [String: String] = [:]
+        _ rules: [FilterRule], engine: DbEngine, columnTypes: [String: String] = [:],
+        search: QuickSearch? = nil, columns: [ColumnInfo] = []
     ) -> RowFilter? {
         var parts: [(sql: String, conjunction: Conjunction)] = []
         var binds: [RowValue] = []
@@ -69,6 +106,8 @@ public enum WhereCompiler {
             binds.append(value)
             return TableQueryBuilder.placeholder(engine: engine, index: binds.count)
         }
+
+        let searchClause = search.flatMap { quickSearch($0, columns: columns, engine: engine, bind: bind) }
 
         for rule in rules where !rule.column.isEmpty {
             let column = SQLQuoting.quoteIdentifier(engine, rule.column)
@@ -110,13 +149,81 @@ public enum WhereCompiler {
             parts.append((sql, rule.conjunction))
         }
 
-        guard !parts.isEmpty else { return nil }
         var clause = ""
         for (i, part) in parts.enumerated() {
             clause += part.sql
             if i < parts.count - 1 { clause += " \(part.conjunction.rawValue) " }
         }
-        return RowFilter(clause, binds: binds)
+        switch (searchClause, clause.isEmpty) {
+        case (nil, true): return nil
+        case (nil, false): return RowFilter(clause, binds: binds)
+        case (let search?, true): return RowFilter(search, binds: binds)
+        case (let search?, false): return RowFilter("\(search) AND (\(clause))", binds: binds)
+        }
+    }
+
+    /// One predicate per searched column, OR-ed together.
+    ///
+    /// Non-text columns are cast to text, so "2024" finds a date and "42"
+    /// finds an id inside a longer number. An exact match on a numeric
+    /// column compares numbers instead, which can use an index. Binary
+    /// columns are never searched.
+    static func quickSearch(
+        _ search: QuickSearch, columns: [ColumnInfo], engine: DbEngine, bind: (RowValue) -> String
+    ) -> String? {
+        let term = search.term
+        guard !term.isEmpty else { return nil }
+        let targets = columns.filter { column in
+            if let only = search.column { return column.name == only }
+            return ColumnTypeClass(column.dataType) != .binary
+        }
+        let numeric: RowValue? = Int64(term).map(RowValue.integer)
+            ?? (term.contains(".") ? Double(term).map(RowValue.float) : nil)
+        // The user's text is literal: escape LIKE's own metacharacters. MySQL
+        // treats `\` as a string escape, so the escape character is doubled.
+        let escapeClause = engine == .mysql ? #" ESCAPE '\\'"# : #" ESCAPE '\'"#
+        let escaped = term.replacingOccurrences(of: #"\"#, with: #"\\"#)
+            .replacingOccurrences(of: "%", with: #"\%"#)
+            .replacingOccurrences(of: "_", with: #"\_"#)
+        let pattern: String? = switch search.match {
+        case .contains: "%\(escaped)%"
+        case .startsWith: "\(escaped)%"
+        case .endsWith: "%\(escaped)"
+        case .equals: nil
+        }
+
+        // One bind per predicate: MySQL and SQLite number `?` by position,
+        // so a placeholder cannot be shared.
+        var predicates: [String] = []
+        for column in targets {
+            let quoted = SQLQuoting.quoteIdentifier(engine, column.name)
+            let kind = ColumnTypeClass(column.dataType)
+            if search.match == .equals, kind == .numeric {
+                guard let numeric else { continue }  // "abc" never equals a number
+                predicates.append("\(quoted) = \(bind(numeric))")
+                continue
+            }
+            let text = kind == .text ? quoted : castToText(quoted, engine: engine)
+            if let pattern {
+                predicates.append(engine == .postgres
+                    ? "\(text) ILIKE \(bind(.text(pattern)))\(escapeClause)"
+                    : "LOWER(\(text)) LIKE LOWER(\(bind(.text(pattern))))\(escapeClause)")
+            } else {
+                predicates.append("LOWER(\(text)) = LOWER(\(bind(.text(term))))")
+            }
+        }
+        guard !predicates.isEmpty else { return "1 = 0" }
+        return predicates.count == 1 ? predicates[0] : "(\(predicates.joined(separator: " OR ")))"
+    }
+
+    /// The column's value as text, for searching numbers, dates, UUIDs and
+    /// JSON by what they look like.
+    static func castToText(_ quoted: String, engine: DbEngine) -> String {
+        switch engine {
+        case .postgres, .sqlite: "CAST(\(quoted) AS TEXT)"
+        case .mysql: "CAST(\(quoted) AS CHAR)"
+        case .mssql: "CAST(\(quoted) AS NVARCHAR(MAX))"
+        }
     }
 
     /// Numbers stay numbers for numeric columns — SQL Server in particular
