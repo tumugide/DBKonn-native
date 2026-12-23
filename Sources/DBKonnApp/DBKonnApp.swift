@@ -16,7 +16,7 @@ struct DBKonnApp: App {
     var body: some Scene {
         WindowGroup("DBKonn") {
             MainView()
-                .background(MainWindowReader { delegate.mainWindow = $0 })
+                .background(MainWindowReader { delegate.mainWindow = $0; ui.mainWindow = $0 })
                 .environment(model)
                 .environment(ui)
                 .environment(\.theme, Theme.named(model.themeID))
@@ -79,6 +79,8 @@ private struct MainWindowReader: NSViewRepresentable {
 /// Window-level presentation state that is not part of the data model.
 @MainActor @Observable
 final class UIState {
+    /// The window with the tabs.
+    @ObservationIgnored weak var mainWindow: NSWindow?
     /// The connection being edited in the sheet; `nil` when closed.
     var editingConnection: ConnectionConfig?
     var ddl: (title: String, text: String)?

@@ -39,7 +39,7 @@ public struct ActionShortcut: Hashable, Sendable {
 /// The order is the order ⌘P lists them in when nothing is typed.
 public enum AppAction: String, CaseIterable, Sendable {
     case newQuery, openSQLFile, runStatement, runAll, stop, explain, explainAnalyze, history
-    case erDiagram, compareSchemas, importData, createDatabase, refresh
+    case erDiagram, compareSchemas, importData, backup, restore, createDatabase, refresh
     case searchRows, advancedFilters, tableStructure, saveChanges, previewChanges, discardChanges
     case beginTransaction, commit, rollback
     case newConnection, closeConnection, closeTab, nextTab, previousTab
@@ -60,6 +60,8 @@ public enum AppAction: String, CaseIterable, Sendable {
         case .erDiagram: "ER Diagram"
         case .compareSchemas: "Compare Schemas…"
         case .importData: "Import…"
+        case .backup: "Back Up Database…"
+        case .restore: "Restore Database…"
         case .createDatabase: "Create Database…"
         case .refresh: "Refresh"
         case .searchRows: "Search Rows"
@@ -116,7 +118,7 @@ public enum AppAction: String, CaseIterable, Sendable {
         case .nextTab: ActionShortcut("]", [.command, .shift])
         case .previousTab: ActionShortcut("[", [.command, .shift])
         case .settings: ActionShortcut(",")
-        case .importData, .createDatabase, .discardChanges, .beginTransaction, .commit, .rollback: nil
+        case .importData, .backup, .restore, .createDatabase, .discardChanges, .beginTransaction, .commit, .rollback: nil
         }
     }
 
@@ -132,6 +134,8 @@ public enum AppAction: String, CaseIterable, Sendable {
         case .erDiagram: ["erd", "entity relationship", "relationships", "foreign keys"]
         case .compareSchemas: ["schema diff", "diff"]
         case .importData: ["csv", "json", "tsv", "load data"]
+        case .backup: ["dump", "export database", "pg_dump", "mysqldump"]
+        case .restore: ["dump", "load backup", "pg_restore"]
         case .createDatabase: ["new database", "add database"]
         case .refresh: ["reload"]
         case .searchRows: ["find", "filter"]
@@ -158,6 +162,8 @@ public enum AppAction: String, CaseIterable, Sendable {
         case .erDiagram: "point.3.connected.trianglepath.dotted"
         case .compareSchemas: "arrow.left.arrow.right.square"
         case .importData: "square.and.arrow.down"
+        case .backup: "externaldrive.badge.plus"
+        case .restore: "externaldrive.badge.timemachine"
         case .createDatabase: "cylinder"
         case .refresh: "arrow.clockwise"
         case .searchRows: "magnifyingglass"
@@ -185,7 +191,7 @@ public enum AppAction: String, CaseIterable, Sendable {
         case .newConnection, .settings, .quickOpen,
             .toggleSidebar, .toggleConnections, .toggleConnectionList, .toggleFocusMode:
             true
-        case .newQuery, .openSQLFile, .importData, .history, .refresh, .erDiagram, .compareSchemas, .closeConnection:
+        case .newQuery, .openSQLFile, .importData, .backup, .restore, .history, .refresh, .erDiagram, .compareSchemas, .closeConnection:
             context.engine != nil
         case .createDatabase:
             context.engine?.supportsCreateDatabase == true

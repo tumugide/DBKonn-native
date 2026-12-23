@@ -77,6 +77,9 @@ struct DBKonnCommands: Commands {
             item(.erDiagram)
             item(.compareSchemas)
             Divider()
+            item(.backup)
+            item(.restore)
+            Divider()
             item(.createDatabase)
             item(.closeConnection)
         }

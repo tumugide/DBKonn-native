@@ -100,6 +100,8 @@ struct AppActions {
         case .rollback: Task { await session?.rollback() }
         case .erDiagram: ui.showingERDiagram = true
         case .compareSchemas: ui.showingSchemaDiff = true
+        case .backup: ui.backupMode = .backup
+        case .restore: ui.backupMode = .restore
         case .createDatabase: ui.showingCreateDatabase = true
         case .closeConnection:
             if let session { Task { await model.disconnect(session) } }

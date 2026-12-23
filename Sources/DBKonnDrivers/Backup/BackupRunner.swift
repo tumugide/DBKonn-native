@@ -9,6 +9,10 @@ public enum BackupFormat: String, Sendable, CaseIterable, Identifiable {
     case mysqlSQL
     /// A consistent copy of the database file (`VACUUM INTO`).
     case sqliteFile
+    /// `sqlpackage /Action:Export`: structure and data, on this Mac.
+    case mssqlBacpac
+    /// `BACKUP DATABASE`: a full backup the server writes to its own disk.
+    case mssqlServerFile
 
     public var id: String { rawValue }
 
@@ -17,7 +21,7 @@ public enum BackupFormat: String, Sendable, CaseIterable, Identifiable {
         case .postgres: [.postgresCustom, .postgresPlain]
         case .mysql: [.mysqlSQL]
         case .sqlite: [.sqliteFile]
-        case .mssql: []
+        case .mssql: [.mssqlBacpac, .mssqlServerFile]
         }
     }
 
@@ -27,6 +31,8 @@ public enum BackupFormat: String, Sendable, CaseIterable, Identifiable {
         case .postgresPlain: "Plain SQL (.sql)"
         case .mysqlSQL: "SQL (.sql)"
         case .sqliteFile: "Database file (.sqlite)"
+        case .mssqlBacpac: "Export to this Mac (.bacpac)"
+        case .mssqlServerFile: "Full backup on the server (.bak)"
         }
     }
 
@@ -35,6 +41,8 @@ public enum BackupFormat: String, Sendable, CaseIterable, Identifiable {
         case .postgresCustom: "dump"
         case .postgresPlain, .mysqlSQL: "sql"
         case .sqliteFile: "sqlite"
+        case .mssqlBacpac: "bacpac"
+        case .mssqlServerFile: "bak"
         }
     }
 
@@ -42,7 +50,8 @@ public enum BackupFormat: String, Sendable, CaseIterable, Identifiable {
         switch self {
         case .postgresCustom, .postgresPlain: .pgDump
         case .mysqlSQL: .mysqlDump
-        case .sqliteFile: nil
+        case .mssqlBacpac: .sqlPackage
+        case .sqliteFile, .mssqlServerFile: nil
         }
     }
 }
@@ -78,6 +87,7 @@ public enum RestoreSource: Sendable, Equatable {
     case postgresArchive
     case sqlScript
     case sqliteFile
+    case bacpac
 
     /// Sniffed from the first bytes, never the extension.
     public static func detect(_ url: URL) -> RestoreSource {
@@ -86,6 +96,11 @@ public enum RestoreSource: Sendable, Equatable {
         let head = (try? handle.read(upToCount: 16)) ?? Data()
         if head.starts(with: Array("PGDMP".utf8)) { return .postgresArchive }
         if head.starts(with: Array("SQLite format 3".utf8)) { return .sqliteFile }
+        // A .bacpac is a zip; the names in it are listed at the end.
+        if head.starts(with: [0x50, 0x4B, 0x03, 0x04]), let size = try? handle.seekToEnd() {
+            try? handle.seek(toOffset: size > 65_536 ? size - 65_536 : 0)
+            if (try? handle.readToEnd())?.range(of: Data("model.xml".utf8)) != nil { return .bacpac }
+        }
         return .sqlScript
     }
 
@@ -94,6 +109,7 @@ public enum RestoreSource: Sendable, Equatable {
         case .postgresArchive: "PostgreSQL custom archive"
         case .sqlScript: "SQL script"
         case .sqliteFile: "SQLite database file"
+        case .bacpac: "SQL Server .bacpac"
         }
     }
 }
@@ -118,7 +134,8 @@ public enum BackupEvent: Sendable {
 /// Runs backups and restores with the engine's own tools.
 ///
 /// Passwords reach the tools through their environment or a private
-/// options file, never the command line, where `ps` would show them. An SSH
+/// options file, not the command line, where `ps` would show them;
+/// `sqlpackage` is the one exception, having no other way. An SSH
 /// connection opens its own tunnel for the tool, so a backup works wherever
 /// browsing does.
 public enum BackupRunner {
@@ -126,8 +143,48 @@ public enum BackupRunner {
 
     // MARK: - Backup
 
+    /// Back up into `destination`, which is replaced only once the whole
+    /// backup has been written: a failed or stopped one leaves an earlier
+    /// backup of that name alone.
+    ///
     /// - Parameter config: with secrets filled in.
     public static func backup(
+        _ config: ConnectionConfig, database: String, options: BackupOptions, to destination: URL,
+        tool: DumpTool?, hostKeyApprover: HostKeyApprover?, progress: @escaping Progress
+    ) async throws {
+        if config.engine == .sqlite { try refuseLiveFile(config, destination) }
+        let partial = destination.deletingLastPathComponent()
+            .appendingPathComponent(".\(destination.deletingPathExtension().lastPathComponent).\(UUID().uuidString.prefix(8)).partial")
+            .appendingPathExtension(options.format.fileExtension)
+        defer { try? FileManager.default.removeItem(at: partial) }
+        try await write(
+            config, database: database, options: options, to: partial, tool: tool,
+            hostKeyApprover: hostKeyApprover, progress: progress)
+        try Task.checkCancellation()
+        // One atomic step, also when a file is already there.
+        guard rename(partial.path, destination.path) == 0 else {
+            throw DBKonnError.storage("Could not save \(destination.lastPathComponent): \(String(cString: strerror(errno)))")
+        }
+    }
+
+    /// Replacing the database, or its journal, with its own backup would
+    /// pull the file out from under everything that has it open.
+    private static func refuseLiveFile(_ config: ConnectionConfig, _ destination: URL) throws {
+        func identity(_ path: String) -> [AnyHashable] {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: path)
+            guard let inode = attributes?[.systemFileNumber] as? Int, let volume = attributes?[.systemNumber] as? Int
+            else { return [] }
+            return [inode, volume]
+        }
+        let target = identity(destination.resolvingSymlinksInPath().path)
+        guard !target.isEmpty else { return }
+        let live = URL(fileURLWithPath: expand(config.resolvedSQLitePath)).resolvingSymlinksInPath().path
+        guard !["", "-wal", "-shm", "-journal"].contains(where: { identity(live + $0) == target }) else {
+            throw DBKonnError.unsupported("That is the open database itself. Choose another name for the backup.")
+        }
+    }
+
+    private static func write(
         _ config: ConnectionConfig, database: String, options: BackupOptions, to destination: URL,
         tool: DumpTool?, hostKeyApprover: HostKeyApprover?, progress: @escaping Progress
     ) async throws {
@@ -159,6 +216,8 @@ public enum BackupRunner {
                 defer { credentials.remove() }
                 var args = credentials.arguments + endpoint.mysqlArguments(config) + [
                     "--single-transaction", "--quick", "--hex-blob", "--default-character-set=utf8mb4",
+                    // Without it, mysqldump 8 needs the global PROCESS privilege.
+                    "--no-tablespaces",
                     "--triggers", "--result-file=\(destination.path)", "--verbose",
                 ]
                 if options.includeRoutines { args.append("--routines") }
@@ -171,6 +230,10 @@ public enum BackupRunner {
                 if !options.includeDrop { args.append("--skip-add-drop-table") }
                 args.append(database)
                 try await run(tool, args, environment: [:], progress: progress)
+            case .sqlPackage:
+                let args = ["/Action:Export", "/TargetFile:\(destination.path)"]
+                    + endpoint.sqlPackageArguments(config, side: "Source", database: database)
+                try await run(tool, args, environment: [:], mergesOutput: true, progress: progress)
             default:
                 throw DBKonnError.unsupported("\(kind.displayName) cannot make backups")
             }
@@ -178,7 +241,6 @@ public enum BackupRunner {
     }
 
     private static func sqliteCopy(_ config: ConnectionConfig, to destination: URL) async throws {
-        try? FileManager.default.removeItem(at: destination)
         let db = try SQLiteDriver(config: config)
         defer { Task { await db.close() } }
         // VACUUM INTO writes a consistent, compacted copy even while the
@@ -188,14 +250,17 @@ public enum BackupRunner {
 
     // MARK: - Restore
 
+    /// - Returns: how many errors the tool reported and carried on past; only
+    ///   ever more than 0 without `stopOnError`.
+    @discardableResult
     public static func restore(
         _ config: ConnectionConfig, database: String, from source: URL, kind: RestoreSource,
         options: RestoreOptions, tool: DumpTool?, hostKeyApprover: HostKeyApprover?, progress: @escaping Progress
-    ) async throws {
+    ) async throws -> Int {
         guard let tool else {
             throw DBKonnError.unsupported("No restore tool was found for this file.")
         }
-        try await withEndpoint(config, approver: hostKeyApprover) { endpoint in
+        return try await withEndpoint(config, approver: hostKeyApprover) { endpoint in
             switch (config.engine, kind) {
             case (.postgres, .postgresArchive):
                 var args = endpoint.postgresArguments(config) + [
@@ -205,18 +270,28 @@ public enum BackupRunner {
                 if options.skipOwnership { args += ["--no-owner", "--no-privileges"] }
                 if options.stopOnError { args.append("--exit-on-error") }
                 args.append(source.path)
-                try await run(tool, args, environment: endpoint.postgresEnvironment(config), progress: progress)
+                return try await run(
+                    tool, args, environment: endpoint.postgresEnvironment(config),
+                    toleratesErrors: !options.stopOnError, progress: progress)
             case (.postgres, .sqlScript):
-                var args = endpoint.postgresArguments(config) + ["--dbname=\(database)", "--no-password", "--quiet"]
+                var args = endpoint.postgresArguments(config) + ["--dbname=\(database)", "--no-password", "--quiet", "--no-psqlrc"]
                 if options.stopOnError { args += ["--set", "ON_ERROR_STOP=1"] }
-                try await run(tool, args, environment: endpoint.postgresEnvironment(config), input: source, progress: progress)
+                return try await run(
+                    tool, args, environment: endpoint.postgresEnvironment(config), input: source,
+                    toleratesErrors: !options.stopOnError, progress: progress)
             case (.mysql, .sqlScript):
                 let credentials = try MySQLCredentials(config: config, tool: tool)
                 defer { credentials.remove() }
                 var args = credentials.arguments + endpoint.mysqlArguments(config) + ["--default-character-set=utf8mb4"]
                 if !options.stopOnError { args.append("--force") }
                 args.append(database)
-                try await run(tool, args, environment: [:], input: source, progress: progress)
+                return try await run(
+                    tool, args, environment: [:], input: source,
+                    toleratesErrors: !options.stopOnError, progress: progress)
+            case (.mssql, .bacpac):
+                let args = ["/Action:Import", "/SourceFile:\(source.path)"]
+                    + endpoint.sqlPackageArguments(config, side: "Target", database: database)
+                return try await run(tool, args, environment: [:], mergesOutput: true, progress: progress)
             default:
                 throw DBKonnError.unsupported("A \(kind.label) cannot be restored into \(config.engine.uiName).")
             }
@@ -229,6 +304,7 @@ public enum BackupRunner {
         case (.postgres, .postgresArchive): .pgRestore
         case (.postgres, .sqlScript): .psql
         case (.mysql, .sqlScript): .mysqlClient
+        case (.mssql, .bacpac): .sqlPackage
         default: nil
         }
     }
@@ -271,6 +347,27 @@ public enum BackupRunner {
         func mysqlArguments(_ config: ConnectionConfig) -> [String] {
             ["--host=\(host)", "--port=\(port)", "--user=\(config.username ?? "root")", "--protocol=TCP"]
         }
+
+        /// - Parameter side: `Source` for an export, `Target` for an import.
+        func sqlPackageArguments(_ config: ConnectionConfig, side: String, database: String) -> [String] {
+            var args = [
+                "/\(side)ServerName:tcp:\(host),\(port)", "/\(side)DatabaseName:\(database)",
+                "/\(side)User:\(config.username ?? "sa")",
+            ]
+            // The one tool that takes a password no other way: no variable,
+            // file or prompt is documented. The backup sheet says so.
+            if let password = config.password, !password.isEmpty { args.append("/\(side)Password:\(password)") }
+            switch config.resolvedTLS {
+            case .disabled:
+                args.append("/\(side)EncryptConnection:False")
+            case .prefer, .require:
+                args += ["/\(side)EncryptConnection:True", "/\(side)TrustServerCertificate:True"]
+            case .verifyCA, .verifyFull:
+                args += ["/\(side)EncryptConnection:True", "/\(side)TrustServerCertificate:False"]
+                if tunneled { args.append("/\(side)HostNameInCertificate:\(serverName)") }
+            }
+            return args
+        }
     }
 
     private static func withEndpoint<T: Sendable>(
@@ -299,10 +396,15 @@ public enum BackupRunner {
     /// Run `tool`, streaming its stderr as progress and, with `input`,
     /// feeding that file to its stdin with a running fraction. Cancelling the
     /// task terminates the tool.
+    ///
+    /// - Parameter mergesOutput: the tool reports on stdout.
+    /// - Parameter toleratesErrors: failed statements were asked to be skipped,
+    ///   so they are counted and returned rather than thrown.
+    @discardableResult
     static func run(
         _ tool: DumpTool, _ arguments: [String], environment: [String: String], input: URL? = nil,
-        progress: @escaping Progress
-    ) async throws {
+        mergesOutput: Bool = false, toleratesErrors: Bool = false, progress: @escaping Progress
+    ) async throws -> Int {
         // A tool that exits early closes its stdin; writing to it must
         // report an error, not kill DBKonn with SIGPIPE.
         signal(SIGPIPE, SIG_IGN)
@@ -310,14 +412,14 @@ public enum BackupRunner {
         let process = Process()
         process.executableURL = tool.url
         process.arguments = arguments
-        var env = ProcessInfo.processInfo.environment
+        var env = DumpToolLocator.environment()
         env.merge(environment) { $1 }
         env["LC_ALL"] = env["LC_ALL"] ?? "en_US.UTF-8"
         process.environment = env
 
         let errors = Pipe()
         process.standardError = errors
-        process.standardOutput = FileHandle.nullDevice
+        process.standardOutput = mergesOutput ? errors : FileHandle.nullDevice
         let log = ToolLog()
         errors.fileHandleForReading.readabilityHandler = { handle in
             let data = handle.availableData
@@ -358,6 +460,8 @@ public enum BackupRunner {
                 do {
                     try process.run()
                     feeder?.start()
+                    // Cancelled before it was running: `onCancel` missed it.
+                    if Task.isCancelled { process.terminate() }
                 } catch {
                     process.terminationHandler = nil
                     continuation.resume(throwing: DBKonnError.driver("Could not start \(tool.name): \(error.localizedDescription)"))
@@ -371,7 +475,13 @@ public enum BackupRunner {
             for line in log.append(rest) { progress(.log(line)) }
         }
         try Task.checkCancellation()
-        guard status == 0 else { throw failure(tool, status: status, log: log.tail) }
+        // pg_restore exits 1 both when it skipped errors, which it then sums
+        // up, and when it could not start at all.
+        let skipped = toleratesErrors ? log.errorCount : 0
+        let finished = status == 0
+            || (status == 1 && log.tail.contains { $0.contains("errors ignored on restore") })
+        guard finished else { throw failure(tool, status: status, log: log.tail) }
+        return skipped
     }
 
     private static func failure(_ tool: DumpTool, status: Int32, log: [String]) -> DBKonnError {
@@ -392,6 +502,7 @@ private final class ToolLog: @unchecked Sendable {
     private let lock = NSLock()
     private var partial = Data()
     private var lines: [String] = []
+    private var errors = 0
 
     func append(_ data: Data) -> [String] {
         lock.lock()
@@ -406,8 +517,17 @@ private final class ToolLog: @unchecked Sendable {
             complete.append(line)
         }
         lines += complete
+        // `psql:<stdin>:3: ERROR:`, `ERROR 1146 (42S02) at line 3`,
+        // `pg_restore: error:`.
+        errors += complete.count { $0.contains("ERROR:") || $0.hasPrefix("ERROR ") || $0.hasPrefix("pg_restore: error: could not execute") }
         if lines.count > 60 { lines.removeFirst(lines.count - 60) }
         return complete
+    }
+
+    var errorCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return errors
     }
 
     var tail: [String] {
@@ -449,6 +569,9 @@ private struct MySQLCredentials {
             case .verifyFull: "VERIFY_IDENTITY"
             }
             lines.append("ssl-mode=\(mode)")
+            // caching_sha2_password without TLS needs the server's key; the
+            // app's own driver asks for it too. `loose` for older clients.
+            if policy == .disabled || policy == .prefer { lines.append("loose-get-server-public-key") }
         }
         if let ca = config.tls?.caCertPath, !ca.isEmpty { lines.append("ssl-ca=\(BackupRunner.expand(ca))") }
         if let identity = config.resolvedClientIdentity {

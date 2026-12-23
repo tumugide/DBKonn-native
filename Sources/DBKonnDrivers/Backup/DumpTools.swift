@@ -3,7 +3,8 @@ import Foundation
 
 /// A database's own command-line tool, found on this Mac.
 ///
-/// Backups use `pg_dump`/`pg_restore`/`psql` and `mysqldump`/`mysql`, as
+/// Backups use `pg_dump`/`pg_restore`/`psql`, `mysqldump`/`mysql` and
+/// Microsoft's `sqlpackage`, as
 /// TablePlus, DbGate and DBeaver do: only they reproduce sequences, routines,
 /// triggers, ownership and engine quirks exactly, and their dumps restore
 /// anywhere.
@@ -21,7 +22,7 @@ public struct DumpTool: Sendable, Equatable, Identifiable {
 }
 
 public enum DumpToolKind: String, Sendable, CaseIterable {
-    case pgDump, pgRestore, psql, mysqlDump, mysqlClient
+    case pgDump, pgRestore, psql, mysqlDump, mysqlClient, sqlPackage
 
     /// Executable names, preferred first.
     var executables: [String] {
@@ -31,6 +32,7 @@ public enum DumpToolKind: String, Sendable, CaseIterable {
         case .psql: ["psql"]
         case .mysqlDump: ["mysqldump", "mariadb-dump"]
         case .mysqlClient: ["mysql", "mariadb"]
+        case .sqlPackage: ["sqlpackage"]
         }
     }
 
@@ -43,6 +45,8 @@ public enum DumpToolKind: String, Sendable, CaseIterable {
             "Install the PostgreSQL client tools with `brew install libpq`, or install Postgres.app."
         case .mysqlDump, .mysqlClient:
             "Install the MySQL client tools with `brew install mysql-client` (or `brew install mariadb` for MariaDB)."
+        case .sqlPackage:
+            "Install Microsoft's SqlPackage with `dotnet tool install -g microsoft.sqlpackage` (it needs the .NET SDK)."
         }
     }
 
@@ -90,6 +94,9 @@ public enum DumpToolLocator {
             "/opt/homebrew/opt/mysql-client/bin", "/usr/local/opt/mysql-client/bin",
             "/opt/homebrew/opt/mariadb/bin", "/usr/local/opt/mariadb/bin",
         ]
+        // sqlpackage as a .NET tool, or unzipped where Microsoft's guide says.
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        paths += ["\(home)/.dotnet/tools", "\(home)/sqlpackage"]
         // Versioned keg-only formulae: libpq@17, postgresql@16, mysql-client@8.4…
         for prefix in ["/opt/homebrew/opt", "/usr/local/opt"] {
             for entry in (try? FileManager.default.contentsOfDirectory(atPath: prefix)) ?? []
@@ -114,18 +121,36 @@ public enum DumpToolLocator {
         return unique
     }
 
+    /// A .NET tool finds its runtime through `DOTNET_ROOT`, which a shell
+    /// profile sets and a GUI app never sees.
+    static func environment(_ base: [String: String] = ProcessInfo.processInfo.environment) -> [String: String] {
+        var environment = base
+        if environment["DOTNET_ROOT"] == nil {
+            let home = FileManager.default.homeDirectoryForCurrentUser.path
+            environment["DOTNET_ROOT"] = [
+                "/usr/local/share/dotnet", "\(home)/.dotnet",
+                "/opt/homebrew/opt/dotnet/libexec", "/usr/local/opt/dotnet/libexec",
+            ].first { FileManager.default.isExecutableFile(atPath: "\($0)/dotnet") }
+        }
+        environment["DACFX_TELEMETRY_OPTOUT"] = "1"
+        return environment
+    }
+
     /// Run `--version` and parse it. `nil` for anything that does not answer
     /// like the tool it claims to be.
     public static func probe(_ url: URL) -> DumpTool? {
         guard FileManager.default.isExecutableFile(atPath: url.path) else { return nil }
         let process = Process()
         process.executableURL = url
-        process.arguments = ["--version"]
+        // .NET takes a while to start the first time.
+        let isSqlPackage = url.lastPathComponent == "sqlpackage"
+        process.arguments = [isSqlPackage ? "/Version" : "--version"]
+        process.environment = environment()
         let pipe = Pipe()
         process.standardOutput = pipe
         process.standardError = pipe
         do { try process.run() } catch { return nil }
-        let deadline = Date().addingTimeInterval(3)
+        let deadline = Date().addingTimeInterval(isSqlPackage ? 15 : 3)
         while process.isRunning && Date() < deadline { usleep(10_000) }
         if process.isRunning { process.terminate(); return nil }
         let output = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)

@@ -325,6 +325,13 @@ public final class ConnectionSession: Identifiable {
             action: action) ?? false
     }
 
+    /// Whether to go ahead with a restore; asks on a production connection.
+    public func confirmRestore(_ file: String, into database: String) async -> Bool {
+        await confirmChange(
+            "Restore \(file)", detail: "It writes into \(database), and can replace or delete what is there.",
+            action: "Restore")
+    }
+
     func askAboutUnsavedChanges(_ message: String) async -> UnsavedChoice {
         await app?.askAboutUnsavedChanges(message) ?? .discard
     }

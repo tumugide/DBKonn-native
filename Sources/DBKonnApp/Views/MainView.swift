@@ -72,17 +72,9 @@ struct MainView: View {
         ) { _ in
             Button("OK") { model.alert = nil }
         } message: { Text($0) }
-        .alert(
-            model.writePrompt?.title ?? "Confirm change",
-            isPresented: Binding(
-                get: { model.writePrompt != nil },
-                set: { if !$0 { DispatchQueue.main.async { model.answerWritePrompt(false) } } }),
-            presenting: model.writePrompt
-        ) { prompt in
-            Button(prompt.action, role: .destructive) { model.answerWritePrompt(true) }
-            Button("Cancel", role: .cancel) { model.answerWritePrompt(false) }
-        } message: { prompt in
-            Text(prompt.message)
+        .onChange(of: model.writePrompt?.id) {
+            guard let prompt = model.writePrompt else { return }
+            WriteConfirmation.present(prompt, on: ui.mainWindow) { model.answerWritePrompt($0) }
         }
         .alert(
             "Save your changes?",

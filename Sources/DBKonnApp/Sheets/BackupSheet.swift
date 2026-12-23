@@ -13,8 +13,9 @@ enum BackupMode: String, Identifiable {
 /// Back up a database to a file, or restore one from a file.
 ///
 /// PostgreSQL and MySQL run their own tools (found automatically, or picked
-/// by hand); SQLite copies its file; SQL Server backs up on the server and
-/// restores `.sql` scripts over the connection.
+/// by hand), as does SQL Server for a `.bacpac`; it can also back up on the
+/// server. SQLite copies its file. SQLite and SQL Server restore `.sql`
+/// scripts over the connection.
 struct BackupSheet: View {
     let mode: BackupMode
     let session: ConnectionSession
@@ -52,13 +53,15 @@ struct BackupSheet: View {
     /// Which tool this run needs, if any.
     private var toolKind: DumpToolKind? {
         switch mode {
-        case .backup: options.format.tool.flatMap { engine == .mssql ? nil : $0 }
+        case .backup: options.format.tool
         case .restore: BackupRunner.restoreTool(for: engine, kind: restoreKind)
         }
     }
 
+    private var backsUpOnServer: Bool { options.format == .mssqlServerFile }
+
     private var usesScriptRunner: Bool {
-        mode == .restore && (engine == .sqlite || engine == .mssql)
+        mode == .restore && (engine == .sqlite || (engine == .mssql && restoreKind == .sqlScript))
     }
 
     var body: some View {
@@ -92,7 +95,10 @@ struct BackupSheet: View {
         if engine != .sqlite {
             LabeledContent(mode == .backup ? "Database" : "Into") {
                 VStack(alignment: .leading, spacing: 6) {
-                    if mode == .restore && engine != .mssql {
+                    if usesScriptRunner {
+                        // The script runs over the open connection.
+                        Text(database.isEmpty ? "The connection's database" : database)
+                    } else if mode == .restore {
                         Picker("", selection: $intoNewDatabase) {
                             Text("Existing database").tag(false)
                             Text("New database").tag(true)
@@ -103,7 +109,7 @@ struct BackupSheet: View {
                     }
                     if intoNewDatabase && mode == .restore {
                         TextField("new_database_name", text: $newDatabase).textFieldStyle(.roundedBorder)
-                    } else {
+                    } else if !usesScriptRunner {
                         ThemedPicker(selection: $database, options: session.databases.map { ($0, $0) })
                             .frame(maxWidth: 280)
                     }
@@ -115,24 +121,25 @@ struct BackupSheet: View {
     @ViewBuilder
     private var backupForm: some View {
         databasePicker
-        if engine == .mssql {
+        if formats.count > 1 {
+            LabeledContent("Format") {
+                Picker("", selection: $options.format) {
+                    ForEach(formats) { Text($0.label).tag($0) }
+                }
+                .pickerStyle(.radioGroup)
+                .labelsHidden()
+            }
+        }
+        if backsUpOnServer {
             LabeledContent("File on server") {
                 VStack(alignment: .leading, spacing: 4) {
                     TextField("/var/opt/mssql/backup/db.bak", text: $serverPath).textFieldStyle(.roundedBorder)
-                    Text("SQL Server writes the backup itself, so this path is on the server, not this Mac.")
+                    Text("SQL Server writes the backup itself, so this path is on the server, not this Mac. A file already there is overwritten.")
                         .font(.caption).foregroundStyle(theme.textMuted)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-        } else {
-            if formats.count > 1 {
-                LabeledContent("Format") {
-                    Picker("", selection: $options.format) {
-                        ForEach(formats) { Text($0.label).tag($0) }
-                    }
-                    .pickerStyle(.radioGroup)
-                    .labelsHidden()
-                }
-            }
+        } else if engine != .mssql {
             if engine != .sqlite {
                 LabeledContent("Contents") {
                     ThemedPicker(selection: $options.contents, options: BackupOptions.Contents.allCases.map { ($0, $0.label) })
@@ -172,7 +179,11 @@ struct BackupSheet: View {
             }
         }
         databasePicker
-        LabeledContent("Options") {
+        if restoreKind == .bacpac {
+            Text("A .bacpac needs a new or empty database.")
+                .font(.caption).foregroundStyle(theme.textMuted)
+        } else {
+          LabeledContent("Options") {
             VStack(alignment: .leading, spacing: 4) {
                 Toggle("Stop at the first error", isOn: $restoreOptions.stopOnError)
                 if restoreKind == .postgresArchive {
@@ -180,6 +191,7 @@ struct BackupSheet: View {
                     Toggle("Skip owners and privileges", isOn: $restoreOptions.skipOwnership)
                 }
             }
+          }
         }
         if let problem = restoreProblem {
             Label(problem, systemImage: "exclamationmark.triangle")
@@ -220,6 +232,11 @@ struct BackupSheet: View {
                     Button("Choose…") { chooseTool(kind) }
                         .help("Use a specific \(kind.displayName), for example one matching the server's version")
                 }
+            }
+            if kind == .sqlPackage {
+                Text("sqlpackage only takes the password on its command line, so other programs on this Mac can see it while it runs.")
+                    .font(.caption).foregroundStyle(theme.textMuted)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
     }
@@ -280,7 +297,7 @@ struct BackupSheet: View {
                     .keyboardShortcut(.cancelAction)
                 if !isFinished {
                     if mode == .backup {
-                        Button(engine == .mssql ? "Back Up" : "Back Up…") { startBackup() }
+                        Button(backsUpOnServer ? "Back Up" : "Back Up…") { startBackup() }
                             .keyboardShortcut(.defaultAction)
                             .disabled(!canBackUp)
                     } else {
@@ -303,19 +320,23 @@ struct BackupSheet: View {
     }
 
     private var canBackUp: Bool {
-        if engine == .mssql { return !database.isEmpty && !serverPath.trimmingCharacters(in: .whitespaces).isEmpty }
+        if backsUpOnServer { return !database.isEmpty && !serverPath.trimmingCharacters(in: .whitespaces).isEmpty }
         if engine == .sqlite { return true }
         return !database.isEmpty && tool != nil
     }
 
     private var restoreProblem: String? {
         guard restoreFile != nil else { return nil }
+        if session.isInTransaction {
+            return "This connection has an open transaction, which could block the restore. Commit or roll it back first."
+        }
         switch (engine, restoreKind) {
         case (.postgres, .postgresArchive), (_, .sqlScript): break
         case (_, .postgresArchive): return "A PostgreSQL archive can only be restored into PostgreSQL."
+        case (.mssql, .bacpac): break
+        case (_, .bacpac): return "A .bacpac can only be restored into SQL Server."
         case (_, .sqliteFile): return "This is a SQLite database file. Open it as a SQLite connection instead."
         }
-        if engine == .mssql && restoreKind != .sqlScript { return "SQL Server restores .sql scripts here. Restore a .bak with RESTORE DATABASE in a query tab." }
         return nil
     }
 
@@ -329,7 +350,7 @@ struct BackupSheet: View {
         options = BackupOptions(format: formats.first ?? .postgresCustom)
         database = engine == .mysql
             ? (session.schemaArgument ?? session.databases.first ?? "")
-            : (session.config.database ?? session.databases.first ?? "")
+            : (session.currentDatabase ?? session.databases.first ?? "")
         if engine == .mssql { await suggestServerPath() }
         await findTool()
     }
@@ -368,6 +389,8 @@ struct BackupSheet: View {
         guard panel.runModal() == .OK, let url = panel.url else { return }
         restoreFile = url
         restoreKind = RestoreSource.detect(url)
+        intoNewDatabase = restoreKind == .bacpac
+        if usesScriptRunner { database = session.currentDatabase ?? "" }
         phase = .idle
         log = []
     }
@@ -409,7 +432,7 @@ struct BackupSheet: View {
     }
 
     private func startBackup() {
-        if engine == .mssql {
+        if backsUpOnServer {
             runServerBackup()
             return
         }
@@ -431,10 +454,8 @@ struct BackupSheet: View {
                 phase = .finished("Saved \(url.lastPathComponent) (\(ByteCountFormatter.string(fromByteCount: size, countStyle: .file)))", url)
                 model.status = "Backed up \(database.isEmpty ? "database" : database)"
             } catch is CancellationError {
-                try? FileManager.default.removeItem(at: url)
-                phase = .failed("Stopped. The partial file was removed.")
+                phase = .failed("Stopped. No backup was saved.")
             } catch {
-                try? FileManager.default.removeItem(at: url)
                 phase = .failed(error.userMessage)
             }
         }
@@ -458,29 +479,37 @@ struct BackupSheet: View {
 
     private func startRestore() {
         guard let file = restoreFile else { return }
-        begin()
         let (engine, kind, options, tool, session, model) = (engine, restoreKind, restoreOptions, tool, session, model)
         let target = targetDatabase
         let createFirst = intoNewDatabase
         let progress = progressHandler()
         work = Task {
+            // Creating the database asks by itself.
+            if !createFirst {
+                guard await session.confirmRestore(file.lastPathComponent, into: target) else { return }
+            }
+            begin()
+            var skipped = 0
             do {
                 if createFirst { try await session.createDatabase(target) }
                 if usesScriptRunner {
                     try await restoreScript(file, engine: engine, stopOnError: options.stopOnError)
                 } else {
                     let config = try await model.withSecrets(session.config)
-                    try await BackupRunner.restore(
+                    skipped = try await BackupRunner.restore(
                         config, database: target, from: file, kind: kind, options: options, tool: tool,
                         hostKeyApprover: HostKeyPrompt.ask, progress: progress)
                 }
-                phase = .finished("Restored \(file.lastPathComponent) into \(target).", nil)
-                model.status = "Restored into \(target)"
+                phase = skipped == 0
+                    ? .finished("Restored \(file.lastPathComponent) into \(target).", nil)
+                    : .failed("Restored \(file.lastPathComponent) into \(target), but \(skipped) error\(skipped == 1 ? " was" : "s were") skipped. See Details.")
+                model.status = skipped == 0 ? "Restored into \(target)" : "Restored into \(target) with errors"
                 await session.refreshAll()
             } catch is CancellationError {
                 phase = .failed("Stopped. What ran before stopping stays in \(target).")
             } catch {
-                phase = .failed(error.userMessage)
+                phase = .failed("\(error.userMessage)\n\nWhat ran before the error stays in \(target).")
+                await session.refreshAll()
             }
         }
     }
