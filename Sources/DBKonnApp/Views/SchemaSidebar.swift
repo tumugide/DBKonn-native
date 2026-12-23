@@ -63,7 +63,7 @@ struct SchemaSidebar: View {
                 }
             }
         }
-        .background(theme.bgSurface)
+        .sidePanel(theme)
     }
 
     private var header: some View {
@@ -149,7 +149,10 @@ struct SchemaSidebar: View {
         }
         .padding(.vertical, 1)
         .contentShape(Rectangle())
-        .listRowBackground(isOpen ? theme.selection : Color.clear)
+        .listRowBackground(
+            RoundedRectangle(cornerRadius: theme.usesGlass ? 7 : 0, style: .continuous)
+                .fill(isOpen ? theme.selection : .clear)
+                .padding(.horizontal, theme.usesGlass ? 8 : 0))
         .onTapGesture { open(table) }
         .contextMenu {
             if table.kind?.isBrowsable == true {
@@ -205,7 +208,7 @@ struct WorkspaceView: View {
     var body: some View {
         VStack(spacing: 0) {
             TabStrip(session: session)
-            Rectangle().fill(theme.border).frame(height: 1)
+            Rectangle().fill(theme.divider).frame(height: 1)
             Group {
                 switch session.activeTab {
                 case .table(let tab)?:
@@ -224,7 +227,7 @@ struct WorkspaceView: View {
                     .background(theme.bgSurface)
                 }
             }
-            .background(theme.bgBase)
+            .contentCard(theme)
         }
     }
 }
@@ -242,7 +245,7 @@ struct TabStrip: View {
             .buttonStyle(.borderless)
             .foregroundStyle(ui.showingSidebar ? theme.textSecondary : theme.accent)
             .help(ui.showingSidebar ? "Hide sidebar (⌃⌘S)" : "Show sidebar (⌃⌘S)")
-            Rectangle().fill(theme.border).frame(width: 1, height: 18)
+            Rectangle().fill(theme.divider).frame(width: 1, height: 18)
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 1) {
                     ForEach(session.tabs) { tab in
@@ -256,8 +259,9 @@ struct TabStrip: View {
             .buttonStyle(.borderless)
             .help("New query tab (⌘T)")
         }
-        .frame(height: 30)
-        .background(theme.bgSurface)
+        .frame(height: theme.usesGlass ? 36 : 30)
+        .padding(.horizontal, theme.usesGlass ? 8 : 0)
+        .background(theme.chrome)
     }
 
     private func tabButton(_ tab: WorkspaceTab) -> some View {
@@ -273,10 +277,16 @@ struct TabStrip: View {
             .foregroundStyle(theme.textMuted)
         }
         .padding(.horizontal, 10)
-        .frame(height: 30)
-        .background(active ? theme.bgBase : theme.bgSurface)
+        .frame(height: theme.usesGlass ? 26 : 30)
+        .background {
+            if !theme.usesGlass {
+                active ? theme.bgBase : theme.bgSurface
+            } else if active {
+                Glass(shape: Capsule())
+            }
+        }
         .overlay(alignment: .top) {
-            if active { Rectangle().fill(theme.accent).frame(height: 2) }
+            if active, !theme.usesGlass { Rectangle().fill(theme.accent).frame(height: 2) }
         }
         .contentShape(Rectangle())
         .onTapGesture { session.activeTabID = tab.id }

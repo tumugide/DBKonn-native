@@ -62,7 +62,7 @@ struct ConnectionRail: View {
             footer
         }
         .frame(width: expanded ? Self.expandedWidth : Self.compactWidth)
-        .background(theme.bgSurface)
+        .sidePanel(theme)
         .animation(reduceMotion ? nil : .spring(response: 0.3, dampingFraction: 1), value: expanded)
         .onChange(of: expanded) { _, isExpanded in
             previewingID = nil
@@ -564,7 +564,7 @@ struct ConnectionRailDetail: View {
         }
         .padding(12)
         .frame(width: 260, alignment: .leading)
-        .background(theme.bgSurface)
+        .background(theme.chrome)
     }
 
     private func detailRow(_ label: String, _ value: String) -> some View {

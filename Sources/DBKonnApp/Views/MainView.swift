@@ -7,6 +7,7 @@ struct MainView: View {
     @Environment(UIState.self) private var ui
     @Environment(\.theme) private var theme
     @Environment(\.openSettings) private var openSettings
+    @AppStorage("schemaSidebarWidth") private var sidebarWidth = 250.0
 
     private var actions: AppActions { AppActions(model: model, ui: ui, openSettings: { openSettings() }) }
 
@@ -16,18 +17,19 @@ struct MainView: View {
             HStack(spacing: 0) {
                 if ui.showingConnectionRail {
                     ConnectionRail()
-                    Rectangle().fill(theme.border).frame(width: 1)
+                    Rectangle().fill(theme.divider).frame(width: 1)
                 }
                 if let session = model.activeSession {
                     VStack(spacing: 0) {
                     if session.config.confirmWrites { ProductionBanner(name: session.config.name) }
-                    HSplitView {
+                    HStack(spacing: 0) {
                         if ui.showingSidebar {
                             SchemaSidebar(session: session)
-                                .frame(minWidth: 190, idealWidth: 250, maxWidth: 420)
+                                .frame(width: sidebarWidth)
+                            SidebarDivider(width: $sidebarWidth)
                         }
                         WorkspaceView(session: session)
-                            .frame(minWidth: 420)
+                            .frame(minWidth: 420, maxWidth: .infinity)
                     }
                     }
                     .id(session.id)
@@ -35,10 +37,10 @@ struct MainView: View {
                     WelcomeView()
                 }
             }
-            Rectangle().fill(theme.border).frame(height: 1)
+            Rectangle().fill(theme.divider).frame(height: 1)
             StatusBar()
         }
-        .background(theme.bgBase)
+        .windowBackdrop(theme)
         .foregroundStyle(theme.textPrimary)
         .font(theme.uiFont())
         .frame(minWidth: 900, minHeight: 560)
@@ -106,6 +108,37 @@ struct MainView: View {
     }
 }
 
+/// The line between the sidebar and the tabs, dragged to resize. Not an
+/// `HSplitView`: AppKit draws that divider up through the title bar, across
+/// the gap between glass panels.
+private struct SidebarDivider: View {
+    @Binding var width: Double
+    @Environment(\.theme) private var theme
+    @ViewState private var widthAtStart: Double?
+
+    var body: some View {
+        Rectangle().fill(theme.divider)
+            .frame(width: 1)
+            .overlay {
+                Color.clear
+                    .frame(width: 9)
+                    .contentShape(Rectangle())
+                    .onHover { $0 ? NSCursor.resizeLeftRight.push() : NSCursor.pop() }
+                    .gesture(
+                        // Global: the divider moves with the drag.
+                        DragGesture(minimumDistance: 1, coordinateSpace: .global)
+                            .onChanged { drag in
+                                let start = widthAtStart ?? width
+                                widthAtStart = start
+                                width = min(max(start + drag.translation.width, 190), 420)
+                            }
+                            .onEnded { _ in widthAtStart = nil })
+            }
+            .zIndex(1)
+            .accessibilityHidden(true)
+    }
+}
+
 /// Shown when no connection is open.
 struct WelcomeView: View {
     @Environment(AppModel.self) private var model
@@ -154,7 +187,7 @@ struct WelcomeView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(theme.bgSurface)
+        .background(theme.chrome)
     }
 }
 
@@ -194,7 +227,7 @@ struct StatusBar: View {
         .font(theme.uiFont(11))
         .padding(.horizontal, 10)
         .frame(height: 24)
-        .background(theme.bgSurface)
+        .background(theme.chrome)
     }
 }
 
@@ -213,7 +246,9 @@ struct ProductionBanner: View {
         .foregroundStyle(.white)
         .frame(maxWidth: .infinity)
         .padding(.vertical, 3)
-        .background(theme.danger)
+        .background(theme.danger, in: RoundedRectangle(cornerRadius: theme.usesGlass ? 8 : 0))
+        .padding(.horizontal, theme.usesGlass ? 8 : 0)
+        .padding(.bottom, theme.usesGlass ? 6 : 0)
         .accessibilityElement(children: .combine)
     }
 }

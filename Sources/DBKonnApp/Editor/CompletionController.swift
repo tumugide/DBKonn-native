@@ -247,7 +247,10 @@ struct CompletionListView: View {
             }
             .onChange(of: selected) { proxy.scrollTo(selected) }
         }
-        .background(theme.bgOverlay)
+        .background {
+            // Its own window, so the material has to see through that.
+            if theme.usesGlass { WindowMaterial(material: .menu) } else { theme.bgOverlay }
+        }
         .clipShape(RoundedRectangle(cornerRadius: 6))
         .overlay(RoundedRectangle(cornerRadius: 6).strokeBorder(theme.border, lineWidth: 1))
         .accessibilityElement(children: .contain)

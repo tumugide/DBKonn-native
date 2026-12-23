@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 struct ERDiagramSheet: View {
     let session: ConnectionSession
     @Environment(\.theme) private var theme
+    @Environment(\.colorScheme) private var colorScheme
     @Environment(\.dismiss) private var dismiss
 
     @ViewState private var snapshot: SchemaSnapshot?
@@ -229,7 +230,9 @@ struct ERDiagramSheet: View {
 
     private func export() {
         guard let layout else { return }
-        let renderer = ImageRenderer(content: canvas(layout).background(theme.bgBase).environment(\.theme, theme))
+        let renderer = ImageRenderer(
+            content: canvas(layout).background(theme.bgBase)
+                .environment(\.theme, theme).environment(\.colorScheme, colorScheme))
         // Retina, unless the picture would be too large for one bitmap.
         let size = canvasSize(layout)
         renderer.scale = min(2, 16000 / max(size.width, size.height))

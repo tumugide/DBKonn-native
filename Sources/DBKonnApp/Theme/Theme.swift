@@ -1,11 +1,13 @@
 import AppKit
 import SwiftUI
 
-/// One of the seven themes carried over from the Tauri app's `global.css`.
+/// The system's own look, or one of the seven themes carried over from the
+/// Tauri app's `global.css`.
 struct Theme: Identifiable, Equatable {
     let id: String
     let label: String
-    let isDark: Bool
+    /// `nil` follows the system, switching with it.
+    let isDark: Bool?
     let bgBase: Color
     let bgSurface: Color
     let bgOverlay: Color
@@ -25,10 +27,17 @@ struct Theme: Identifiable, Equatable {
     /// BIOS is monospaced everywhere; the others use the system font for
     /// chrome and monospace only for data and SQL.
     let monospacedChrome: Bool
+    /// Panels are translucent and float over the window; see `Glass`.
+    var usesGlass = false
 
-    static let all: [Theme] = [bios, monokai, dark, light, catppuccin, ayuDark, ayuLight]
+    static let all: [Theme] = [macOS, bios, monokai, dark, light, catppuccin, ayuDark, ayuLight]
 
-    static func named(_ id: String) -> Theme { all.first { $0.id == id } ?? bios }
+    static func named(_ id: String) -> Theme { all.first { $0.id == id } ?? macOS }
+
+    /// For `NSApp.appearance`, so alerts, menus and Settings match too.
+    var appearance: NSAppearance? {
+        isDark.flatMap { NSAppearance(named: $0 ? .darkAqua : .aqua) }
+    }
 
     func uiFont(_ size: CGFloat = 12, weight: Font.Weight = .regular) -> Font {
         monospacedChrome ? .system(size: size, weight: weight, design: .monospaced) : .system(size: size, weight: weight)
@@ -37,6 +46,21 @@ struct Theme: Identifiable, Equatable {
     static var dataFont: NSFont { .monospacedSystemFont(ofSize: 12, weight: .regular) }
 
     // MARK: - Palettes
+
+    /// System colours throughout: they follow light and dark, the accent
+    /// colour and Increase Contrast by themselves. SQL is coloured as in Xcode.
+    static let macOS = Theme(
+        id: "macos", label: "macOS", isDark: nil,
+        bgBase: Color(nsColor: .textBackgroundColor), bgSurface: Color(nsColor: .windowBackgroundColor),
+        bgOverlay: Color(nsColor: .quaternarySystemFill), bgHover: Color(nsColor: .quaternarySystemFill),
+        selection: Color(nsColor: .controlAccentColor).opacity(0.25),
+        textPrimary: Color(nsColor: .labelColor), textSecondary: Color(nsColor: .secondaryLabelColor),
+        textMuted: Color(nsColor: .secondaryLabelColor),
+        accent: Color(nsColor: .controlAccentColor), border: Color(nsColor: .separatorColor),
+        danger: Color(light: 0xC9281F, dark: 0xFF6961),
+        keyword: Color(light: 0x9B2393, dark: 0xFC5FA3), string: Color(light: 0xC41A16, dark: 0xFC6A5D),
+        number: Color(light: 0x1C00CF, dark: 0xD0BF69), comment: Color(light: 0x5D6C79, dark: 0x7F8C98),
+        monospacedChrome: false, usesGlass: true)
 
     static let bios = Theme(
         id: "bios", label: "BIOS", isDark: true,
@@ -103,6 +127,13 @@ struct Theme: Identifiable, Equatable {
 }
 
 extension Color {
+    /// Follows the appearance it is drawn in.
+    init(light: UInt32, dark: UInt32) {
+        self.init(nsColor: NSColor(name: nil) { appearance in
+            NSColor(Color(hex: appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light))
+        })
+    }
+
     init(hex: UInt32) {
         self.init(
             .sRGB,
@@ -121,7 +152,7 @@ extension Color {
 }
 
 private struct ThemeKey: EnvironmentKey {
-    static let defaultValue = Theme.bios
+    static let defaultValue = Theme.macOS
 }
 
 extension EnvironmentValues {

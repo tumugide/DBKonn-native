@@ -89,7 +89,7 @@ struct TableTabView: View {
                     }
                     .foregroundStyle(theme.danger)
                     .padding(20)
-                    .background(theme.bgOverlay, in: RoundedRectangle(cornerRadius: 8))
+                    .floatingCard(theme)
                 } else if !tab.loading && tab.rows.isEmpty && !tab.columns.isEmpty {
                     if tab.isFiltered {
                         VStack(spacing: 8) {

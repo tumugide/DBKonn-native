@@ -10,7 +10,7 @@ JavaScript, no C database libraries.
 > combination) are tested; the SQL Server and SSH suites are written but not
 > yet run. The app
 > (connection rail, schema sidebar, grid with record editor and filters, SQL
-> editor, structure editing, 7 themes, export in 7 formats, CSV import,
+> editor, structure editing, 8 themes, export in 7 formats, CSV import,
 > workspace restore) is awaiting manual testing. See [`PLAN.md`](PLAN.md) for
 > the roadmap and progress log.
 

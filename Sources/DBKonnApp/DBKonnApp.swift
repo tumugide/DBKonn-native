@@ -20,7 +20,12 @@ struct DBKonnApp: App {
                 .environment(model)
                 .environment(ui)
                 .environment(\.theme, Theme.named(model.themeID))
-                .preferredColorScheme(Theme.named(model.themeID).isDark ? .dark : .light)
+                .toolbarBackground(Theme.named(model.themeID).usesGlass ? .hidden : .automatic, for: .windowToolbar)
+                // Not `preferredColorScheme`: going back to nil there does not
+                // reliably return a window to the system's appearance.
+                .onChange(of: model.themeID, initial: true) {
+                    NSApp.appearance = Theme.named(model.themeID).appearance
+                }
                 .task {
                     delegate.model = model
                     await model.loadConnections()
@@ -46,7 +51,6 @@ struct DBKonnApp: App {
         Settings {
             SettingsView()
                 .tint(Theme.named(model.themeID).accent)
-                .preferredColorScheme(Theme.named(model.themeID).isDark ? .dark : .light)
         }
     }
 }

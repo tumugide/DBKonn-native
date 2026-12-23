@@ -66,7 +66,7 @@ struct QueryTabView: View {
         .tint(theme.accent)
         .font(theme.uiFont(11))
         .padding(.horizontal, 10)
-        .frame(height: 30)
+        .frame(height: theme.usesGlass ? 36 : 30)
         .background(theme.bgSurface)
     }
 
@@ -109,7 +109,13 @@ struct QueryTabView: View {
         }
         .foregroundStyle(theme.accent)
         .padding(.horizontal, 7).padding(.vertical, 3)
-        .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+        .background {
+            if theme.usesGlass {
+                Glass(shape: Capsule(), tint: theme.accent.opacity(0.14))
+            } else {
+                RoundedRectangle(cornerRadius: 5).fill(theme.accent.opacity(0.14))
+            }
+        }
         .opacity(tab.running ? 0.5 : 1)
         .disabled(tab.running)
     }

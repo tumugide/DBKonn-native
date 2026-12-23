@@ -77,8 +77,7 @@ struct LoadingOverlay: View {
                 if let label { Text(label).font(theme.uiFont(11)).foregroundStyle(theme.textSecondary) }
             }
             .padding(14)
-            .background(theme.bgOverlay.opacity(0.95), in: RoundedRectangle(cornerRadius: 8))
-            .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(theme.border, lineWidth: 1))
+            .floatingCard(theme)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .transition(.opacity)

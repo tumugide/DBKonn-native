@@ -41,7 +41,7 @@ public final class AppModel {
     public init(connector: @escaping ConnectionRegistry.Connector) {
         registry = ConnectionRegistry(connector: connector)
         self.connector = connector
-        themeID = UserDefaults.standard.string(forKey: "dbkonn.theme") ?? "bios"
+        themeID = UserDefaults.standard.string(forKey: "dbkonn.theme") ?? "macos"
     }
 
     public var activeSession: ConnectionSession? {
