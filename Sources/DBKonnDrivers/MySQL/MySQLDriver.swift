@@ -401,6 +401,124 @@ public actor MySQLDriver: DatabaseConnection {
         return TableDetails(columns: columns, indexes: indexes)
     }
 
+    /// The whole database in four `information_schema` queries (five with
+    /// check constraints, which MySQL only has from 8.0.16 and MariaDB from
+    /// 10.2).
+    public func schemaStructure(
+        schema: String?, tables: [String], progress: @escaping @Sendable (Int, Int) async -> Void
+    ) async throws -> [TableStructure] {
+        let binds: [RowValue] = [schemaBind(schema)]
+        let phases = 5
+        func step(_ phase: Int) async throws {
+            try Task.checkCancellation()
+            await progress(phase, phases)
+        }
+        var byTable: [String: TableStructure] = [:]
+        for name in tables { byTable[name] = TableStructure(name: name, columns: []) }
+
+        try await step(0)
+        let columnRows = try await execute(
+            sql: """
+                SELECT TABLE_NAME, COLUMN_NAME, DATA_TYPE, COLUMN_TYPE, IS_NULLABLE, COLUMN_DEFAULT,
+                       CHARACTER_MAXIMUM_LENGTH, COLUMN_KEY
+                FROM information_schema.COLUMNS
+                WHERE TABLE_SCHEMA = COALESCE(?, DATABASE())
+                ORDER BY TABLE_NAME, ORDINAL_POSITION
+                """,
+            binds: binds
+        ).rows
+        for row in columnRows {
+            let table = row[0].textValue ?? ""
+            guard byTable[table] != nil else { continue }
+            let columnType = row[3].textValue ?? ""
+            let enumValues = MySQLEnumParser.parseEnumType(columnType)
+            byTable[table]!.columns.append(ColumnInfo(
+                name: row[1].textValue ?? "",
+                dataType: enumValues != nil || columnType == "tinyint(1)" ? columnType : (row[2].textValue ?? ""),
+                nullable: row[4].textValue == "YES",
+                isPrimaryKey: row[7].textValue == "PRI",
+                defaultValue: row[5].textValue,
+                maxLength: row[6].integerValue,
+                enumValues: enumValues,
+                fullType: columnType.isEmpty ? nil : columnType))
+        }
+
+        try await step(1)
+        let indexRows = try await execute(
+            sql: """
+                SELECT TABLE_NAME, INDEX_NAME, COLUMN_NAME, NON_UNIQUE
+                FROM information_schema.STATISTICS
+                WHERE TABLE_SCHEMA = COALESCE(?, DATABASE())
+                ORDER BY TABLE_NAME, INDEX_NAME, SEQ_IN_INDEX
+                """,
+            binds: binds
+        ).rows
+        for row in indexRows {
+            let table = row[0].textValue ?? ""
+            guard byTable[table] != nil else { continue }
+            let name = row[1].textValue ?? "", column = row[2].textValue ?? ""
+            if byTable[table]!.indexes.last?.name == name {
+                byTable[table]!.indexes[byTable[table]!.indexes.count - 1].columns.append(column)
+            } else {
+                byTable[table]!.indexes.append(IndexInfo(
+                    name: name, columns: [column],
+                    isUnique: row[3].integerValue == 0, isPrimary: name == "PRIMARY"))
+            }
+        }
+
+        try await step(2)
+        let keyRows = try await execute(
+            sql: """
+                SELECT CONSTRAINT_NAME, TABLE_SCHEMA, TABLE_NAME, COLUMN_NAME,
+                       REFERENCED_TABLE_SCHEMA, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME
+                FROM information_schema.KEY_COLUMN_USAGE
+                WHERE REFERENCED_TABLE_NAME IS NOT NULL AND TABLE_SCHEMA = COALESCE(?, DATABASE())
+                ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION
+                """,
+            binds: binds
+        ).rows
+        for row in keyRows {
+            let name = row[0].textValue ?? "", localSchema = row[1].textValue ?? ""
+            let table = row[2].textValue ?? ""
+            guard byTable[table] != nil else { continue }
+            if let last = byTable[table]!.foreignKeys.last, last.name == name {
+                let i = byTable[table]!.foreignKeys.count - 1
+                byTable[table]!.foreignKeys[i].localColumns.append(row[3].textValue ?? "")
+                byTable[table]!.foreignKeys[i].foreignColumns.append(row[6].textValue ?? "")
+            } else {
+                byTable[table]!.foreignKeys.append(ForeignKeyInfo(
+                    name: name, schema: localSchema, localTable: table,
+                    localColumns: [row[3].textValue ?? ""],
+                    foreignSchema: row[4].textValue ?? "", foreignTable: row[5].textValue ?? "",
+                    foreignColumns: [row[6].textValue ?? ""]))
+            }
+        }
+
+        try await step(3)
+        // Older servers have no CHECK_CONSTRAINTS table: no checks, no error.
+        if let checkRows = try? await execute(
+            sql: """
+                SELECT tc.TABLE_NAME, cc.CONSTRAINT_NAME, cc.CHECK_CLAUSE
+                FROM information_schema.CHECK_CONSTRAINTS cc
+                JOIN information_schema.TABLE_CONSTRAINTS tc
+                  ON tc.CONSTRAINT_SCHEMA = cc.CONSTRAINT_SCHEMA AND tc.CONSTRAINT_NAME = cc.CONSTRAINT_NAME
+                 AND tc.CONSTRAINT_TYPE = 'CHECK'
+                WHERE tc.TABLE_SCHEMA = COALESCE(?, DATABASE())
+                ORDER BY tc.TABLE_NAME, cc.CONSTRAINT_NAME
+                """,
+            binds: binds
+        ).rows {
+            for row in checkRows {
+                let table = row[0].textValue ?? ""
+                guard byTable[table] != nil else { continue }
+                byTable[table]!.checks.append(CheckConstraintInfo(
+                    name: row[1].textValue ?? "", expression: row[2].textValue ?? ""))
+            }
+        }
+        await progress(phases, phases)
+        return tables.compactMap { byTable[$0] }
+    }
+
     /// Both directions, one row per column pair, grouped here so column
     /// order never depends on `GROUP_CONCAT`.
     public func listForeignKeys(schema: String?, table: String) async throws -> [ForeignKeyInfo] {

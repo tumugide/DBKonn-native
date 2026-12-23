@@ -4,8 +4,8 @@ import Foundation
 /// Which database and schema a query tab runs against.
 ///
 /// MySQL's schema is its database (`USE`); Postgres' is the `search_path`;
-/// SQL Server has no per-connection default schema to set, and SQLite has no
-/// schemas. Switching a *database* reconnects (see
+/// SQL Server has no per-connection default schema to set (see
+/// ``schemaEffect(_:)``), and SQLite has no schemas. Switching a *database* reconnects (see
 /// ``ConnectionSession/switchDatabasePreservingQueries(_:)``).
 public enum QueryContext {
     /// The statement that makes `schema` the one unqualified names resolve in,
@@ -21,6 +21,42 @@ public enum QueryContext {
             return "USE \(SQLQuoting.quoteIdentifier(.mysql, schema))"
         case .mssql, .sqlite:
             return nil
+        }
+    }
+
+    /// What choosing a schema in the picker does to a query.
+    public enum SchemaEffect: Sendable, Equatable {
+        /// The next run resolves unqualified names there (`search_path`, `USE`).
+        case resolvesNames
+        /// Only the sidebar and completion follow. The server offers no
+        /// per-session default schema (SQL Server's belongs to the login's
+        /// database user), so unqualified names keep resolving as before.
+        case browsingOnly
+        case none
+    }
+
+    public static func schemaEffect(_ engine: DbEngine) -> SchemaEffect {
+        switch engine {
+        case .postgres, .mysql: .resolvesNames
+        case .mssql: .browsingOnly
+        case .sqlite: .none
+        }
+    }
+
+    /// Tooltip for the schema menu; says exactly what the choice does.
+    public static func schemaHelp(engine: DbEngine, current: String?) -> String {
+        let name = current ?? "none"
+        switch engine {
+        case .mysql: return "Database: \(name). Queries run against it; the sidebar follows."
+        case .postgres:
+            return "Schema: \(name). Queries resolve table names here (search_path), and the sidebar follows."
+        case .mssql:
+            return """
+                Browsing schema: \(name). Scopes the sidebar and completion only. SQL Server has no per-session \
+                default schema: unqualified names resolve in your login's default schema (usually dbo), so write \
+                \(name == "none" ? "schema" : name).table to reach other schemas.
+                """
+        case .sqlite: return ""
         }
     }
 

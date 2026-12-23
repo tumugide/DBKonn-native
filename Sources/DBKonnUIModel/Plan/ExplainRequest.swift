@@ -29,8 +29,12 @@ public struct ExplainRequest: Sendable, Equatable {
         engine == .postgres || engine == .mysql
     }
 
+    /// Prefix the SQL Server driver turns into a plan request. Must equal
+    /// `MSSQLDriver.showplanMarker` (checked by a test).
+    public static let showplanMarker = "/*dbkonn:showplan_xml*/"
+
     /// Whether `engine` can produce a plan at all.
-    public static func supportsExplain(_ engine: DbEngine) -> Bool { engine != .mssql }
+    public static func supportsExplain(_ engine: DbEngine) -> Bool { true }
 
     /// Build the explain statement for one statement of SQL.
     ///
@@ -57,12 +61,11 @@ public struct ExplainRequest: Sendable, Equatable {
         case .sqlite:
             return ExplainRequest(sql: "EXPLAIN QUERY PLAN \(body)", format: .sqliteQueryPlan, executes: false)
         case .mssql:
-            // SET SHOWPLAN_TEXT must be switched on and off around the
-            // statement on one connection, and the plan arrives as the second
-            // result set — which the driver does not surface. Say so rather
-            // than leave a session stuck in plan-only mode.
-            throw ExplainError.unsupported(
-                "Execution plans are not supported for SQL Server yet. Use SSMS or Azure Data Studio's estimated plan.")
+            // The driver recognises the marker, switches SHOWPLAN_XML on,
+            // reads the plan and switches it off again in one exclusive step.
+            // Estimated plans only: SQL Server has no EXPLAIN ANALYZE that
+            // is not an executed statement with STATISTICS XML.
+            return ExplainRequest(sql: showplanMarker + body, format: .mssqlShowplanXML, executes: false)
         }
     }
 }

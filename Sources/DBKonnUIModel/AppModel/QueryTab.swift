@@ -4,14 +4,18 @@ import Observation
 
 /// One statement's outcome in the SQL editor's result strip.
 public struct StatementOutcome: Identifiable, Sendable {
-    public nonisolated let id = UUID()
+    public nonisolated let id: UUID
     public let sql: String
     public let result: QueryResult?
     public let error: String?
-    /// Rows the statement returned before the row cap dropped some.
+    /// Non-nil when more rows exist than ``result`` holds (the row cap
+    /// stopped the fetch): the number of rows kept.
     public let truncatedFrom: Int?
 
-    public init(sql: String, result: QueryResult?, error: String?, truncatedFrom: Int? = nil) {
+    public init(
+        id: UUID = UUID(), sql: String, result: QueryResult?, error: String?, truncatedFrom: Int? = nil
+    ) {
+        self.id = id
         self.sql = sql
         self.result = result
         self.error = error
@@ -104,6 +108,8 @@ public final class QueryTab: Identifiable {
         case statement(at: Int)
         /// A selected range of the text.
         case selection(NSRange)
+        /// One given statement, e.g. a re-run.
+        case text(String)
     }
 
     /// Run statements one at a time, one result tab each, stopping at the
@@ -121,6 +127,8 @@ public final class QueryTab: Identifiable {
         case .selection(let range):
             let text = (sql as NSString).substring(with: range)
             statements = SQLStatementSplitter.split(text, dialect: engine).map(\.text)
+        case .text(let text):
+            statements = [text]
         }
         guard !statements.isEmpty else { return }
 
@@ -183,6 +191,91 @@ public final class QueryTab: Identifiable {
                 await session.refreshTables()
             }
         }
+    }
+
+    // MARK: - Load more
+
+    public private(set) var loadingMore = false
+
+    /// The statement that fetches the rows after `outcome`'s, when paging it
+    /// is safe; nil means only "Raise cap & re-run" applies.
+    public func nextPageSQL(for outcome: StatementOutcome) -> String? {
+        guard outcome.error == nil, let result = outcome.result, outcome.truncatedFrom != nil,
+            result.rows.count < ResultPaging.maxLoadedRows
+        else { return nil }
+        let size = min(ResultPaging.pageSize(rowCap: QueryLimits.rowCap), ResultPaging.maxLoadedRows - result.rows.count)
+        return ResultPaging.nextPage(engine: engine, statement: outcome.sql, offset: result.rows.count, pageSize: size)
+    }
+
+    public func canLoadMore(_ outcome: StatementOutcome) -> Bool { nextPageSQL(for: outcome) != nil }
+
+    /// Whether page boundaries are well defined for `outcome`'s statement.
+    public func pagesAreOrdered(_ outcome: StatementOutcome) -> Bool {
+        ResultPaging.hasTopLevelOrderBy(engine: engine, statement: outcome.sql)
+    }
+
+    /// Fetch the next chunk of the selected result and append it. The chunk is
+    /// bounded by the row cap (at most ``ResultPaging/maxPageSize`` rows) and
+    /// the total by ``ResultPaging/maxLoadedRows``.
+    public func loadMore() {
+        guard !running, let session, let outcome = selectedOutcome, let before = outcome.result,
+            let paged = nextPageSQL(for: outcome)
+        else { return }
+        let size = min(ResultPaging.pageSize(rowCap: QueryLimits.rowCap), ResultPaging.maxLoadedRows - before.rows.count)
+        let connection = session.connection
+        let timeout = QueryLimits.timeoutSeconds
+        running = true
+        loadingMore = true
+        session.setStatus("Loading more rows…")
+        task = Task { [weak self] in
+            await session.applyQueryContext()
+            var message: String?
+            var page: QueryResult?
+            do {
+                // `size + 1` rows were asked for: the extra one only says more follow.
+                if timeout > 0 {
+                    page = try await Deadline.run(
+                        .seconds(timeout), onTimeout: QueryTimedOut(seconds: timeout)
+                    ) { try await connection.execute(sql: paged, binds: [], maxRows: size + 1) }
+                } else {
+                    page = try await connection.execute(sql: paged, binds: [], maxRows: size + 1)
+                }
+            } catch let error as QueryTimedOut {
+                message = QueryLimits.timeoutMessage(seconds: error.seconds)
+            } catch {
+                message = error.userMessage
+            }
+            guard let self else { return }
+            running = false
+            loadingMore = false
+            if let page, page.columns.count != before.columns.count, !page.rows.isEmpty {
+                message = "The next page came back with different columns; re-run the query instead."
+            }
+            if let message {
+                session.setStatus("Load more failed")
+                session.report(message)
+                return
+            }
+            guard let page, let index = outcomes.firstIndex(where: { $0.id == outcome.id }) else { return }
+            var merged = before
+            merged.rows += page.rows.prefix(size)
+            merged.rowCount = merged.rows.count
+            merged.executionTimeMs += page.executionTimeMs
+            let more = page.rows.count > size
+            merged.truncated = more
+            outcomes[index] = StatementOutcome(
+                id: outcome.id, sql: outcome.sql, result: merged, error: nil,
+                truncatedFrom: more ? merged.rows.count : nil)
+            session.setStatus("Loaded \(merged.rows.count.formatted()) rows")
+        }
+    }
+
+    /// For statements that cannot be paged: raise the row cap one step and
+    /// run the statement again.
+    public func raiseCapAndRerun(_ outcome: StatementOutcome) {
+        guard !running, let next = QueryLimits.nextRowCap(after: QueryLimits.rowCap) else { return }
+        QueryLimits.rowCap = next
+        run(.text(outcome.sql))
     }
 
     /// ⌘⏎: the selection when there is one, else the statement under the caret.

@@ -9,8 +9,9 @@ import SwiftUI
 ///   next run, so no tabs are closed.
 /// - Postgres: a database menu (reconnects; editors are kept) and a schema
 ///   menu (the `search_path` of the next run).
-/// - SQL Server: both menus. Unqualified names resolve against the login's
-///   default schema, so the schema choice scopes browsing and completion.
+/// - SQL Server: both menus, but the schema menu only scopes browsing and
+///   completion (it is labelled so): the server has no session-level default
+///   schema, so unqualified names keep resolving in the login's own.
 /// - SQLite: nothing to pick.
 struct QueryContextPicker: View {
     let session: ConnectionSession
@@ -51,7 +52,11 @@ struct QueryContextPicker: View {
     private var schemaMenu: some View {
         let isMySQL = session.engine == .mysql
         let current = session.selectedSchema ?? session.currentDatabase
+        let browsingOnly = QueryContext.schemaEffect(session.engine) == .browsingOnly
         return ThemedMenu {
+            if browsingOnly {
+                Text("Scopes the sidebar and completion. Queries still resolve names in your login's default schema.")
+            }
             if session.schemas.isEmpty { Text(isMySQL ? "No databases" : "No schemas") }
             ForEach(session.schemas, id: \.name) { schema in
                 Button {
@@ -67,17 +72,11 @@ struct QueryContextPicker: View {
         } label: {
             Image(systemName: isMySQL ? "cylinder" : "folder").foregroundStyle(theme.textMuted)
             Text(current ?? (isMySQL ? "database" : "schema")).lineLimit(1).frame(maxWidth: 150, alignment: .leading)
+            if browsingOnly {
+                Text("browse").font(theme.uiFont(9)).foregroundStyle(theme.textMuted)
+            }
         }
-        .help(schemaHelp(current))
+        .help(QueryContext.schemaHelp(engine: session.engine, current: current))
         .accessibilityLabel("\(isMySQL ? "Database" : "Schema") \(current ?? "none")")
-    }
-
-    private func schemaHelp(_ current: String?) -> String {
-        switch session.engine {
-        case .mysql: "Database: \(current ?? "none"). Queries run against it; the sidebar follows."
-        case .postgres: "Schema: \(current ?? "none"). Queries resolve table names here (search_path), and the sidebar follows."
-        default:
-            "Schema: \(current ?? "none"). Scopes the sidebar and completion. SQL Server resolves unqualified names in your login's default schema, so qualify other schemas."
-        }
     }
 }

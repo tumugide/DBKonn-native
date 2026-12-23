@@ -79,6 +79,8 @@ public enum PlanFormat: Sendable, Equatable {
     case mysqlJSON
     case mysqlTree
     case sqliteQueryPlan
+    /// SQL Server `SET SHOWPLAN_XML ON`: one XML document per row.
+    case mssqlShowplanXML
 }
 
 /// A parsed execution plan: a tree of operations with costs, rows and

@@ -198,7 +198,7 @@ struct QueryTabView: View {
                     if outcome.truncatedFrom != nil {
                         Text("Showing first \(result.rowCount.formatted()) rows (row cap reached) · \(result.executionTimeMs) ms")
                             .foregroundStyle(theme.danger)
-                        Text("Raise the row cap in Limits and re-run to see more.")
+                        moreRowsActions(outcome)
                     } else {
                         Text("\(result.rowCount) rows · \(result.executionTimeMs) ms")
                     }
@@ -215,6 +215,38 @@ struct QueryTabView: View {
                 Text("\(result.affectedRows ?? 0) row(s) affected · \(result.executionTimeMs) ms")
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    /// "Load more" where the statement can be paged safely, else a re-run with
+    /// a higher cap.
+    @ViewBuilder
+    private func moreRowsActions(_ outcome: StatementOutcome) -> some View {
+        if tab.canLoadMore(outcome) {
+            Button {
+                tab.loadMore()
+            } label: {
+                Text("Load more")
+            }
+            .buttonStyle(.borderless).foregroundStyle(theme.accent)
+            .disabled(tab.running)
+            .help(tab.pagesAreOrdered(outcome)
+                ? "Fetch the next \(ResultPaging.pageSize(rowCap: QueryLimits.rowCap).formatted()) rows and append them."
+                : "Fetch the next rows with OFFSET paging. Without an ORDER BY the server may return rows in a different order between pages; add one for stable pages.")
+            if tab.loadingMore { ProgressView().controlSize(.mini) }
+        } else if let next = QueryLimits.nextRowCap(after: QueryLimits.rowCap) {
+            Button {
+                tab.raiseCapAndRerun(outcome)
+            } label: {
+                Text("Raise cap to \(next.formatted()) & re-run")
+            }
+            .buttonStyle(.borderless).foregroundStyle(theme.accent)
+            .disabled(tab.running)
+            .help("This statement cannot be paged safely (it has its own LIMIT/TOP, locks, or no ORDER BY on SQL Server). Re-runs it from the start with a higher row cap.")
+        } else if outcome.result?.rows.count ?? 0 >= ResultPaging.maxLoadedRows {
+            Text("Limit reached — narrow the query or use Export.")
+        } else {
+            Text("Raise the row cap in Limits and re-run to see more.")
         }
     }
 

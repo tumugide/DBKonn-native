@@ -62,7 +62,7 @@ final class UIState {
     var showingSchemaDiff = false
     var showingERDiagram = false
     var showingCreateDatabase = false
-    var importingCSV: CSVImportRequest?
+    var importing: ImportRequest?
     var backupMode: BackupMode?
 
     /// Panel visibility, kept across launches. Full screen itself is the

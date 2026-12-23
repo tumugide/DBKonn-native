@@ -136,6 +136,98 @@ public actor MSSQLDriver: DatabaseConnection {
     }
 
     public func execute(sql: String, binds: [RowValue], maxRows: Int?) async throws -> QueryResult {
+        // Statements run one at a time, so a plan request (which flips the
+        // session into plan-only mode for a moment) can never swallow
+        // another caller's query.
+        await acquireGate()
+        defer { releaseGate() }
+        if binds.isEmpty, sql.hasPrefix(Self.showplanMarker) {
+            return try await showplan(String(sql.dropFirst(Self.showplanMarker.count)))
+        }
+        return try await executeUngated(sql: sql, binds: binds, maxRows: maxRows)
+    }
+
+    // MARK: - Execution plans
+
+    /// Prefix that turns a statement into a plan request: the driver returns
+    /// its estimated plan (SHOWPLAN_XML, one row per plan) instead of running
+    /// it. Mirrored by `ExplainRequest` in the UI model.
+    public static let showplanMarker = "/*dbkonn:showplan_xml*/"
+
+    private var gateBusy = false
+    private var gateWaiters: [CheckedContinuation<Void, Never>] = []
+
+    private func acquireGate() async {
+        if !gateBusy {
+            gateBusy = true
+            return
+        }
+        await withCheckedContinuation { gateWaiters.append($0) }
+    }
+
+    private func releaseGate() {
+        if gateWaiters.isEmpty {
+            gateBusy = false
+        } else {
+            gateWaiters.removeFirst().resume()  // ownership passes straight on
+        }
+    }
+
+    /// `SET SHOWPLAN_XML ON` must be alone in its batch and applies to the
+    /// whole session, so: switch it on, fetch the plan, and *always* switch
+    /// it off again — shielded from task cancellation. If it cannot be
+    /// switched off the connection is closed, so a pooled session is never
+    /// left returning plans instead of data (the resilient wrapper reconnects).
+    private func showplan(_ statement: String) async throws -> QueryResult {
+        guard !closed else { throw DBKonnError.connection("The SQL Server connection is closed") }
+        guard !connection.isClosed else { throw DBKonnError.connectionLostBeforeSending }
+        let clock = ContinuousClock()
+        let start = clock.now
+        do {
+            _ = try await connection.execute("SET SHOWPLAN_XML ON")
+        } catch {
+            throw Self.queryError(error)
+        }
+        var outcome: Result<[TDSResultSet], any Error>
+        do {
+            let result = try await withTaskCancellationHandler {
+                try await connection.execute(TDSQuery(unsafeSQL: statement, binds: TDSBindings()))
+            } onCancel: {
+                Task { await self.cancelRunningQuery() }
+            }
+            outcome = .success(result.resultSets)
+        } catch {
+            outcome = .failure(error)
+        }
+        let switchedOff = await Task { await self.switchShowplanOff() }.value
+        if !switchedOff {
+            try? await connection.close()
+            throw DBKonnError.connection("""
+                Could not switch plan-only mode off again, so the connection was closed to keep it from                 returning plans instead of data. DBKonn will reconnect.
+                """)
+        }
+        switch outcome {
+        case .failure(let error): throw Self.queryError(error)
+        case .success(let sets):
+            // One plan per statement of the batch; each is a single-cell row.
+            let rows = sets.filter { !$0.columns.isEmpty }.flatMap { set in
+                set.rows.compactMap { $0.values.first.map(MSSQLValueDecoder.decode) }.map { [$0] }
+            }
+            return QueryResult(
+                columns: [ColumnInfo(name: "Plan", dataType: "xml", nullable: false, isPrimaryKey: false)],
+                rows: rows, rowCount: rows.count, executionTimeMs: (clock.now - start).millisecondsUInt64)
+        }
+    }
+
+    private func switchShowplanOff() async -> Bool {
+        for _ in 0..<2 {
+            if (try? await connection.execute("SET SHOWPLAN_XML OFF")) != nil { return true }
+            if connection.isClosed { return true }  // a dead session has no mode left to clear
+        }
+        return false
+    }
+
+    private func executeUngated(sql: String, binds: [RowValue], maxRows: Int?) async throws -> QueryResult {
         guard !closed else { throw DBKonnError.connection("The SQL Server connection is closed") }
         guard !connection.isClosed else { throw DBKonnError.connectionLostBeforeSending }
         var bindings = TDSBindings()

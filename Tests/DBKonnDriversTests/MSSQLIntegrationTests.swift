@@ -3,6 +3,7 @@ import Foundation
 import Testing
 
 @testable import DBKonnDrivers
+@testable import DBKonnUIModel
 
 // The Rust app had no SQL Server integration suite; these mirror the
 // Postgres ports. Opt-in: set TEST_MSSQL_HOST or TEST_MSSQL_USER
@@ -148,6 +149,36 @@ struct MSSQLIntegrationTests {
         await #expect(throws: DBKonnError.self) { try await task.value }
         #expect(ContinuousClock.now - started < .seconds(10))
         try await db.testConnection()
+        await db.close()
+    }
+}
+
+@Suite("SQL Server plan requests")
+struct MSSQLShowplanMarkerTests {
+    @Test func markerMatchesTheUIModel() {
+        #expect(MSSQLDriver.showplanMarker == ExplainRequest.showplanMarker)
+    }
+}
+
+@Suite(
+    "SQL Server showplan", .serialized,
+    .enabled(if: MSSQLTestConfig.config != nil, "set TEST_MSSQL_HOST / TEST_MSSQL_USER to enable"))
+struct MSSQLShowplanIntegrationTests {
+    @Test("returns a parseable plan and leaves the session in normal mode")
+    func plan() async throws {
+        let db = try await MSSQLTestConfig.connect()
+        let request = try ExplainRequest.build(
+            engine: .mssql, statement: "SELECT name FROM sys.objects WHERE object_id = 1", analyze: false)
+        let raw = try await db.execute(sql: request.sql)
+        let plan = try PlanParser.parse(raw, format: request.format, analyzed: false)
+        #expect(plan.nodeCount >= 1)
+        // Plan-only mode is off: the statement really runs afterwards.
+        let after = try await db.execute(sql: "SELECT 41 + 1 AS answer")
+        #expect(after.rows.first?.first == .integer(42))
+        // A failing statement still switches it off.
+        _ = try? await db.execute(sql: ExplainRequest.showplanMarker + "SELECT * FROM no_such_table_xyz")
+        let again = try await db.execute(sql: "SELECT 7 AS n")
+        #expect(again.rows.first?.first == .integer(7))
         await db.close()
     }
 }

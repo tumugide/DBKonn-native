@@ -629,6 +629,202 @@ public actor PostgresDriver: DatabaseConnection {
         return TableDetails(columns: columns, indexes: indexes)
     }
 
+    /// The whole schema in eight catalog queries. Mirrors
+    /// ``describeTable(schema:table:)`` and ``listForeignKeys(schema:table:)``
+    /// column for column, adding check and unique constraints and which
+    /// defaults are `serial`.
+    public func schemaStructure(
+        schema: String?, tables: [String], progress: @escaping @Sendable (Int, Int) async -> Void
+    ) async throws -> [TableStructure] {
+        let binds: [RowValue] = [.text(schema ?? "public")]
+        let wanted = Set(tables)
+        let phases = 8
+        func step(_ phase: Int) async throws {
+            try Task.checkCancellation()
+            await progress(phase, phases)
+        }
+
+        try await step(0)
+        let columnRows = try await execute(
+            sql: """
+                SELECT c.table_name::text, c.column_name::text, c.data_type::text, c.udt_name::text,
+                       c.is_nullable::text, c.column_default::text, c.character_maximum_length::int8,
+                       pg_catalog.format_type(a.atttypid, a.atttypmod)
+                FROM information_schema.columns c
+                JOIN pg_catalog.pg_namespace s ON s.nspname = c.table_schema
+                JOIN pg_catalog.pg_class k ON k.relnamespace = s.oid AND k.relname = c.table_name
+                JOIN pg_catalog.pg_attribute a
+                  ON a.attrelid = k.oid AND a.attname = c.column_name AND NOT a.attisdropped
+                WHERE c.table_schema = $1
+                ORDER BY c.table_name, c.ordinal_position
+                """,
+            binds: binds
+        ).rows
+
+        try await step(1)
+        let primaryRows = try await execute(
+            sql: """
+                SELECT t.relname::text, a.attname::text
+                FROM pg_catalog.pg_index ix
+                JOIN pg_catalog.pg_class t ON t.oid = ix.indrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+                JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = ANY (ix.indkey)
+                WHERE ix.indisprimary AND n.nspname = $1
+                """,
+            binds: binds
+        ).rows
+        var primary = Set<String>()
+        for row in primaryRows { primary.insert((row[0].textValue ?? "") + "\u{0}" + (row[1].textValue ?? "")) }
+
+        try await step(2)
+        let enumRows = try await execute(
+            sql: """
+                SELECT c.table_name::text, c.column_name::text, e.enumlabel::text
+                FROM information_schema.columns c
+                JOIN pg_catalog.pg_namespace n ON n.nspname = c.udt_schema
+                JOIN pg_catalog.pg_type t
+                  ON t.typname = c.udt_name AND t.typnamespace = n.oid AND t.typtype = 'e'
+                JOIN pg_catalog.pg_enum e ON e.enumtypid = t.oid
+                WHERE c.table_schema = $1
+                ORDER BY c.table_name, c.column_name, e.enumsortorder
+                """,
+            binds: binds
+        ).rows
+        var enumValues: [String: [String]] = [:]
+        for row in enumRows {
+            enumValues[(row[0].textValue ?? "") + "\u{0}" + (row[1].textValue ?? ""), default: []]
+                .append(row[2].textValue ?? "")
+        }
+
+        try await step(3)
+        let indexRows = try await execute(
+            sql: """
+                SELECT t.relname::text, i.relname::text, array_agg(a.attname::text ORDER BY x.ordinality),
+                       ix.indisunique, ix.indisprimary
+                FROM pg_catalog.pg_class t
+                JOIN pg_catalog.pg_index ix ON t.oid = ix.indrelid
+                JOIN pg_catalog.pg_class i ON i.oid = ix.indexrelid
+                JOIN pg_catalog.pg_namespace n ON n.oid = t.relnamespace
+                JOIN LATERAL unnest(ix.indkey) WITH ORDINALITY AS x(attnum, ordinality) ON true
+                JOIN pg_catalog.pg_attribute a ON a.attrelid = t.oid AND a.attnum = x.attnum
+                WHERE n.nspname = $1
+                GROUP BY t.relname, i.relname, ix.indisunique, ix.indisprimary
+                ORDER BY t.relname, i.relname
+                """,
+            binds: binds
+        ).rows
+
+        try await step(4)
+        let keyRows = try await execute(
+            sql: """
+                SELECT con.conname::text, cn.nspname::text, cl.relname::text,
+                       (SELECT array_agg(la.attname::text ORDER BY u.ord)
+                          FROM unnest(con.conkey) WITH ORDINALITY u(attnum, ord)
+                          JOIN pg_catalog.pg_attribute la
+                            ON la.attrelid = con.conrelid AND la.attnum = u.attnum),
+                       rn.nspname::text, rl.relname::text,
+                       (SELECT array_agg(ra.attname::text ORDER BY u2.ord)
+                          FROM unnest(con.confkey) WITH ORDINALITY u2(attnum, ord)
+                          JOIN pg_catalog.pg_attribute ra
+                            ON ra.attrelid = con.confrelid AND ra.attnum = u2.attnum)
+                FROM pg_catalog.pg_constraint con
+                JOIN pg_catalog.pg_class cl ON cl.oid = con.conrelid
+                JOIN pg_catalog.pg_namespace cn ON cn.oid = cl.relnamespace
+                JOIN pg_catalog.pg_class rl ON rl.oid = con.confrelid
+                JOIN pg_catalog.pg_namespace rn ON rn.oid = rl.relnamespace
+                WHERE con.contype = 'f' AND cn.nspname = $1
+                ORDER BY cl.relname, con.conname
+                """,
+            binds: binds
+        ).rows
+
+        try await step(5)
+        let constraintRows = try await execute(
+            sql: """
+                SELECT cl.relname::text, con.conname::text, con.contype::text,
+                       pg_catalog.pg_get_constraintdef(con.oid)::text
+                FROM pg_catalog.pg_constraint con
+                JOIN pg_catalog.pg_class cl ON cl.oid = con.conrelid
+                JOIN pg_catalog.pg_namespace cn ON cn.oid = cl.relnamespace
+                WHERE con.contype IN ('c', 'u') AND cn.nspname = $1
+                ORDER BY cl.relname, con.conname
+                """,
+            binds: binds
+        ).rows
+
+        try await step(6)
+        let serialRows = try await execute(
+            sql: """
+                SELECT c.relname::text, a.attname::text
+                FROM pg_catalog.pg_depend d
+                JOIN pg_catalog.pg_class sq ON sq.oid = d.objid AND sq.relkind = 'S'
+                JOIN pg_catalog.pg_class c ON c.oid = d.refobjid
+                JOIN pg_catalog.pg_namespace n ON n.oid = c.relnamespace
+                JOIN pg_catalog.pg_attribute a ON a.attrelid = c.oid AND a.attnum = d.refobjsubid
+                WHERE d.deptype = 'a'
+                  AND d.classid = 'pg_catalog.pg_class'::regclass
+                  AND d.refclassid = 'pg_catalog.pg_class'::regclass
+                  AND n.nspname = $1
+                """,
+            binds: binds
+        ).rows
+        var owned = Set<String>()
+        for row in serialRows { owned.insert((row[0].textValue ?? "") + "\u{0}" + (row[1].textValue ?? "")) }
+
+        try await step(7)
+        var byTable: [String: TableStructure] = [:]
+        for name in wanted { byTable[name] = TableStructure(name: name, columns: [], serialColumns: []) }
+        for row in columnRows {
+            let table = row[0].textValue ?? "", name = row[1].textValue ?? ""
+            guard byTable[table] != nil else { continue }
+            let key = table + "\u{0}" + name
+            let labels = enumValues[key]
+            let defaultValue = row[5].textValue
+            byTable[table]!.columns.append(ColumnInfo(
+                name: name,
+                dataType: labels != nil ? "enum (\(row[3].textValue ?? ""))" : (row[2].textValue ?? ""),
+                nullable: row[4].textValue == "YES",
+                isPrimaryKey: primary.contains(key),
+                defaultValue: defaultValue,
+                maxLength: row[6].integerValue,
+                enumValues: labels,
+                fullType: row[7].textValue))
+            if owned.contains(key), defaultValue?.hasPrefix("nextval(") == true {
+                byTable[table]!.serialColumns?.insert(name)
+            }
+        }
+        for row in constraintRows {
+            let table = row[0].textValue ?? ""
+            guard byTable[table] != nil else { continue }
+            let name = row[1].textValue ?? ""
+            if row[2].textValue == "u" {
+                byTable[table]!.uniqueConstraints.insert(name)
+            } else {
+                var expression = row[3].textValue ?? ""
+                if expression.hasPrefix("CHECK ") { expression.removeFirst("CHECK ".count) }
+                byTable[table]!.checks.append(CheckConstraintInfo(name: name, expression: expression))
+            }
+        }
+        for row in indexRows {
+            let table = row[0].textValue ?? ""
+            guard byTable[table] != nil else { continue }
+            byTable[table]!.indexes.append(IndexInfo(
+                name: row[1].textValue ?? "", columns: Self.strings(row[2]),
+                isUnique: row[3] == .bool(true), isPrimary: row[4] == .bool(true)))
+        }
+        for row in keyRows {
+            let table = row[2].textValue ?? ""
+            guard byTable[table] != nil else { continue }
+            byTable[table]!.foreignKeys.append(ForeignKeyInfo(
+                name: row[0].textValue ?? "", schema: row[1].textValue ?? "",
+                localTable: table, localColumns: Self.strings(row[3]),
+                foreignSchema: row[4].textValue ?? "", foreignTable: row[5].textValue ?? "",
+                foreignColumns: Self.strings(row[6])))
+        }
+        await progress(phases, phases)
+        return tables.compactMap { byTable[$0] }
+    }
+
     /// Every FK where the table is the child *or* the parent, columns in
     /// positional order.
     public func listForeignKeys(schema: String?, table: String) async throws -> [ForeignKeyInfo] {

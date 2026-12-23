@@ -372,6 +372,92 @@ public actor SQLiteDriver: DatabaseConnection {
         return result
     }
 
+    /// Four queries over the `pragma_*` table-valued functions instead of a
+    /// pragma call per table and per index. Checks are not read: SQLite only
+    /// keeps them inside the `CREATE TABLE` text.
+    public func schemaStructure(
+        schema: String?, tables: [String], progress: @escaping @Sendable (Int, Int) async -> Void
+    ) async throws -> [TableStructure] {
+        let master = "\(schemaPrefix(schema))sqlite_master"
+        // pragma_*(name, schema): the schema is an optional trailing argument.
+        let tail = schema.map { _ in ", ?" } ?? ""
+        let binds: [RowValue] = schema.map { [.text($0)] } ?? []
+        let phases = 4
+        func step(_ phase: Int) async throws {
+            try Task.checkCancellation()
+            await progress(phase, phases)
+        }
+        var byTable: [String: TableStructure] = [:]
+        for name in tables { byTable[name] = TableStructure(name: name, columns: []) }
+
+        try await step(0)
+        for row in try executeNow(
+            sql: """
+                SELECT m.name, p.name, p.type, p."notnull", p.dflt_value, p.pk
+                FROM \(master) m, pragma_table_info(m.name\(tail)) p
+                WHERE m.type = 'table' ORDER BY m.name, p.cid
+                """,
+            binds: binds
+        ).rows {
+            let table = row[0].textValue ?? ""
+            guard byTable[table] != nil else { continue }
+            byTable[table]!.columns.append(ColumnInfo(
+                name: row[1].textValue ?? "", dataType: row[2].textValue ?? "",
+                nullable: row[3].integerValue == 0, isPrimaryKey: (row[5].integerValue ?? 0) > 0,
+                defaultValue: row[4].isNull ? nil : row[4].displayText))
+        }
+
+        try await step(1)
+        var seen = Set<String>()
+        for row in try executeNow(
+            sql: """
+                SELECT m.name, il.name, il."unique", il.origin, ii.name
+                FROM \(master) m, pragma_index_list(m.name\(tail)) il, pragma_index_info(il.name\(tail)) ii
+                WHERE m.type = 'table' ORDER BY m.name, il.seq, ii.seqno
+                """,
+            binds: binds + binds
+        ).rows {
+            let table = row[0].textValue ?? "", name = row[1].textValue ?? ""
+            guard byTable[table] != nil else { continue }
+            if seen.insert(table + "\u{0}" + name).inserted {
+                byTable[table]!.indexes.append(IndexInfo(
+                    name: name, columns: [], isUnique: row[2].integerValue != 0, isPrimary: row[3].textValue == "pk"))
+            }
+            // Expression indexes have a NULL column name.
+            if let column = row[4].textValue {
+                byTable[table]!.indexes[byTable[table]!.indexes.count - 1].columns.append(column)
+            }
+        }
+
+        try await step(2)
+        var keyIDs: [String: [Int64: Int]] = [:]
+        for row in try executeNow(
+            sql: """
+                SELECT m.name, f.id, f."table", f."from", f."to"
+                FROM \(master) m, pragma_foreign_key_list(m.name\(tail)) f
+                WHERE m.type = 'table' ORDER BY m.name, f.id, f.seq
+                """,
+            binds: binds
+        ).rows {
+            let table = row[0].textValue ?? ""
+            guard byTable[table] != nil else { continue }
+            let id = row[1].integerValue ?? 0
+            let from = row[3].textValue ?? "", to = row[4].textValue ?? ""
+            if let i = keyIDs[table]?[id] {
+                byTable[table]!.foreignKeys[i].localColumns.append(from)
+                byTable[table]!.foreignKeys[i].foreignColumns.append(to)
+            } else {
+                keyIDs[table, default: [:]][id] = byTable[table]!.foreignKeys.count
+                byTable[table]!.foreignKeys.append(ForeignKeyInfo(
+                    name: "fk_\(table)_\(id)", schema: "", localTable: table, localColumns: [from],
+                    foreignSchema: "", foreignTable: row[2].textValue ?? "", foreignColumns: [to]))
+            }
+        }
+        try await step(3)
+        await progress(phases, phases)
+        return tables.compactMap { byTable[$0] }
+    }
+
     private func childKeys(of table: String, schema: String?) throws -> [ForeignKeyInfo] {
         // foreign_key_list: id, seq, table, from, to, …
         var byID: [(id: Int64, key: ForeignKeyInfo)] = []

@@ -12,6 +12,8 @@ public struct SchemaDiff: Sendable, Equatable {
         public var table: String
         /// One line per difference, for reading.
         public var details: [String]
+        /// A view rather than a table.
+        public var isView = false
         public var id: String { "\(kind.rawValue):\(table)" }
     }
 
@@ -39,10 +41,20 @@ public struct SchemaDiff: Sendable, Equatable {
             items.append(Item(kind: .removed, table: table.name, details: ["\(table.columns.count) columns"]))
         }
         for view in Set(source.views).subtracting(target.views) {
-            items.append(Item(kind: .added, table: view, details: ["view"]))
+            items.append(Item(kind: .added, table: view, details: ["view"], isView: true))
         }
         for view in Set(target.views).subtracting(source.views) {
-            items.append(Item(kind: .removed, table: view, details: ["view"]))
+            items.append(Item(kind: .removed, table: view, details: ["view"], isView: true))
+        }
+        // Another engine's definitions are written in another dialect.
+        if source.engine == target.engine {
+            for view in Set(source.views).intersection(target.views) {
+                guard let a = source.viewDefinitions[view], let b = target.viewDefinitions[view],
+                      SchemaSnapshot.normalizedDefinition(a, schema: source.schema)
+                        != SchemaSnapshot.normalizedDefinition(b, schema: target.schema)
+                else { continue }
+                items.append(Item(kind: .changed, table: view, details: ["view definition differs"], isView: true))
+            }
         }
         self.items = items.sorted { ($0.table, $0.kind.rawValue) < ($1.table, $1.kind.rawValue) }
     }
@@ -66,8 +78,30 @@ public struct SchemaDiff: Sendable, Equatable {
 
     /// Keys and indexes are matched by what they do, not by name: SQLite
     /// numbers its own, and two servers rarely agree.
-    static func signature(_ index: IndexInfo) -> String {
-        "\(index.isUnique ? "unique " : "")(\(index.columns.joined(separator: ", ")))"
+    static func signature(_ index: IndexInfo, in table: SchemaSnapshot.Table? = nil) -> String {
+        let kind = index.isUnique ? (table?.isUniqueConstraint(index) == true ? "unique constraint " : "unique ") : ""
+        return "\(kind)(\(index.columns.joined(separator: ", ")))"
+    }
+
+    /// A check's expression without the spelling that varies: case, spaces,
+    /// quoting and wrapping parentheses. Checks are matched on this, not on
+    /// their (often generated) names.
+    static func normalizedCheck(_ check: CheckConstraintInfo) -> String {
+        var text = String(check.expression.lowercased().filter { !$0.isWhitespace && $0 != "`" && $0 != "\"" })
+        while text.hasPrefix("("), text.hasSuffix(")"), isWrapped(text) { text = String(text.dropFirst().dropLast()) }
+        return text
+    }
+
+    /// Whether the first `(` closes at the very end.
+    static func isWrapped(_ text: String) -> Bool {
+        var depth = 0
+        for (i, c) in text.enumerated() {
+            if c == "(" { depth += 1 } else if c == ")" {
+                depth -= 1
+                if depth == 0 { return i == text.count - 1 }
+            }
+        }
+        return false
     }
 
     static func signature(_ key: ForeignKeyInfo, schema: String?) -> String {
@@ -77,7 +111,8 @@ public struct SchemaDiff: Sendable, Equatable {
     }
 
     static func columnChanges(
-        _ source: ColumnInfo, _ target: ColumnInfo, sourceSchema: String?, targetSchema: String?
+        _ source: ColumnInfo, _ target: ColumnInfo, sourceSchema: String?, targetSchema: String?,
+        sourceSerial: Bool = false, targetSerial: Bool = false
     ) -> [String] {
         var changes: [String] = []
         if type(source).lowercased() != type(target).lowercased() {
@@ -86,9 +121,15 @@ public struct SchemaDiff: Sendable, Equatable {
         if source.nullable != target.nullable {
             changes.append(source.nullable ? "becomes nullable" : "becomes NOT NULL")
         }
-        let new = normalizedDefault(source.defaultValue, schema: sourceSchema)
-        let old = normalizedDefault(target.defaultValue, schema: targetSchema)
-        if new != old { changes.append("default \(old ?? "none") → \(new ?? "none")") }
+        if sourceSerial != targetSerial {
+            // A serial's default is its own sequence; comparing it would only
+            // say the same thing again.
+            changes.append(sourceSerial ? "becomes serial" : "no longer serial")
+        } else if !sourceSerial {
+            let new = normalizedDefault(source.defaultValue, schema: sourceSchema)
+            let old = normalizedDefault(target.defaultValue, schema: targetSchema)
+            if new != old { changes.append("default \(old ?? "none") → \(new ?? "none")") }
+        }
         if source.enumValues != target.enumValues, source.enumValues != nil, target.enumValues != nil {
             changes.append("enum values differ")
         }
@@ -102,10 +143,12 @@ public struct SchemaDiff: Sendable, Equatable {
         let theirs = Dictionary(b.columns.map { ($0.name, $0) }, uniquingKeysWith: { x, _ in x })
         for column in a.columns {
             guard let other = theirs[column.name] else {
-                details.append("add column \(column.name) \(type(column))")
+                details.append("add column \(column.name) \(a.isSerial(column) ? "serial" : type(column))")
                 continue
             }
-            let changes = columnChanges(column, other, sourceSchema: source.schema, targetSchema: target.schema)
+            let changes = columnChanges(
+                column, other, sourceSchema: source.schema, targetSchema: target.schema,
+                sourceSerial: a.isSerial(column), targetSerial: b.isSerial(other))
             if !changes.isEmpty { details.append("\(column.name): \(changes.joined(separator: ", "))") }
         }
         let ours = Set(a.columns.map(\.name))
@@ -114,10 +157,15 @@ public struct SchemaDiff: Sendable, Equatable {
         let pk = { (t: SchemaSnapshot.Table) in t.columns.filter(\.isPrimaryKey).map(\.name) }
         if pk(a) != pk(b) { details.append("primary key (\(pk(b).joined(separator: ", "))) → (\(pk(a).joined(separator: ", ")))") }
 
-        let aIndexes = a.indexes.filter { !$0.isPrimary }.map(signature)
-        let bIndexes = b.indexes.filter { !$0.isPrimary }.map(signature)
-        details += aIndexes.filter { !bIndexes.contains($0) }.map { "add index \($0)" }
-        details += bIndexes.filter { !aIndexes.contains($0) }.map { "drop index \($0)" }
+        let aIndexes = a.indexes.filter { !$0.isPrimary }.map { signature($0, in: a) }
+        let bIndexes = b.indexes.filter { !$0.isPrimary }.map { signature($0, in: b) }
+        details += aIndexes.filter { !bIndexes.contains($0) }.map { "add \($0.hasPrefix("unique constraint") ? "" : "index ")\($0)" }
+        details += bIndexes.filter { !aIndexes.contains($0) }.map { "drop \($0.hasPrefix("unique constraint") ? "" : "index ")\($0)" }
+
+        let aChecks = Dictionary(a.checks.map { (normalizedCheck($0), $0) }, uniquingKeysWith: { x, _ in x })
+        let bChecks = Dictionary(b.checks.map { (normalizedCheck($0), $0) }, uniquingKeysWith: { x, _ in x })
+        details += a.checks.filter { bChecks[normalizedCheck($0)] == nil }.map { "add check \($0.name) \($0.expression)" }
+        details += b.checks.filter { aChecks[normalizedCheck($0)] == nil }.map { "drop check \($0.name) \($0.expression)" }
 
         let aKeys = a.foreignKeys.map { signature($0, schema: source.schema) }
         let bKeys = b.foreignKeys.map { signature($0, schema: target.schema) }

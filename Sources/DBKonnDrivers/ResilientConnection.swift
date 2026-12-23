@@ -170,6 +170,12 @@ public actor ResilientConnection: DatabaseConnection, KeepAlive {
         try await run(.always) { try await $0.listForeignKeys(schema: schema, table: table) }
     }
 
+    public func schemaStructure(
+        schema: String?, tables: [String], progress: @escaping @Sendable (Int, Int) async -> Void
+    ) async throws -> [TableStructure] {
+        try await run(.always) { try await $0.schemaStructure(schema: schema, tables: tables, progress: progress) }
+    }
+
     public func execute(sql: String, binds: [RowValue]) async throws -> QueryResult {
         try await run(Self.isReadOnly(sql) ? .always : .ifUnsent) {
             try await $0.execute(sql: sql, binds: binds)

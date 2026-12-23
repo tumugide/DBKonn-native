@@ -31,12 +31,12 @@ struct DBKonnCommands: Commands {
                 .keyboardShortcut("o")
                 .disabled(session == nil)
             Divider()
-            Button("Import CSV…") {
+            Button("Import…") {
                 guard let session else { return }
                 let target = tableTab.flatMap { tab in
                     tab.isEditable ? TableInfo(schema: tab.schema ?? "", name: tab.name, tableType: tab.kind.rawValue) : nil
                 }
-                ImportCSVAction.run(session: session, into: target, ui: ui, model: model)
+                ImportAction.run(session: session, into: target, ui: ui, model: model)
             }
             .disabled(session == nil)
             Menu("Export") {

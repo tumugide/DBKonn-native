@@ -28,9 +28,13 @@ struct ExplainRequestTests {
         #expect(!r.executes)
     }
 
-    @Test func mssqlUnsupported() {
-        #expect(throws: ExplainError.self) { try ExplainRequest.build(engine: .mssql, statement: "select 1", analyze: false) }
-        #expect(!ExplainRequest.supportsExplain(.mssql))
+    @Test func mssqlShowplan() throws {
+        let r = try ExplainRequest.build(engine: .mssql, statement: "select * from t;", analyze: true)
+        #expect(r.sql == ExplainRequest.showplanMarker + "select * from t")
+        #expect(r.format == .mssqlShowplanXML)
+        #expect(!r.executes)
+        #expect(ExplainRequest.supportsExplain(.mssql))
+        #expect(!ExplainRequest.supportsAnalyze(.mssql))
     }
 
     @Test func rejectsEmptyAndAlreadyExplain() {
@@ -241,5 +245,133 @@ struct PlanParserTests {
         let plan = try PlanParser.parse(result, format: .sqliteQueryPlan, analyzed: false)
         #expect(plan.root.children[0].relation == "t")
         #expect(throws: ExplainError.self) { try PlanParser.sqlite(rows: []) }
+    }
+}
+
+
+@Suite("SQL Server showplan parsing")
+struct ShowplanParserTests {
+    static let join = """
+    <?xml version="1.0"?>
+    <ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan" Version="1.5" Build="16.0.1000.6">
+     <BatchSequence><Batch><Statements>
+      <StmtSimple StatementText="select * from a join b on a.id = b.a_id where b.x = 1" StatementSubTreeCost="1.5" StatementEstRows="40">
+       <QueryPlan>
+        <Warnings><PlanAffectingConvert ConvertIssue="Seek Plan" Expression="CONVERT_IMPLICIT(int,[b].[x],0)"/></Warnings>
+        <MissingIndexes>
+         <MissingIndexGroup Impact="87.5">
+          <MissingIndex Database="[db]" Schema="[dbo]" Table="[b]">
+           <ColumnGroup Usage="EQUALITY"><Column Name="[x]" ColumnId="2"/></ColumnGroup>
+           <ColumnGroup Usage="INCLUDE"><Column Name="[a_id]" ColumnId="3"/></ColumnGroup>
+          </MissingIndex>
+         </MissingIndexGroup>
+        </MissingIndexes>
+        <RelOp NodeId="0" PhysicalOp="Nested Loops" LogicalOp="Inner Join" EstimateRows="40" EstimateIO="0" EstimateCPU="0.2" AvgRowSize="30" EstimatedTotalSubtreeCost="1.5" Parallel="0" EstimateRebinds="0">
+         <NestedLoops>
+          <RelOp NodeId="1" PhysicalOp="Table Scan" LogicalOp="Table Scan" EstimateRows="1000" EstimateIO="1.0" EstimateCPU="0.1" AvgRowSize="20" EstimatedTotalSubtreeCost="1.1" Parallel="0">
+           <TableScan Ordered="0"><Object Database="[db]" Schema="[dbo]" Table="[a]" Alias="[a]" IndexKind="Heap"/></TableScan>
+          </RelOp>
+          <RelOp NodeId="2" PhysicalOp="Index Seek" LogicalOp="Index Seek" EstimateRows="1" EstimateIO="0.003" EstimateCPU="0.0001" AvgRowSize="15" EstimatedTotalSubtreeCost="0.2" Parallel="0" EstimateRebinds="39">
+           <Warnings NoJoinPredicate="true"/>
+           <IndexScan Ordered="1">
+            <Object Database="[db]" Schema="[dbo]" Table="[b]" Index="[ix_b_a]" IndexKind="NonClustered"/>
+            <SeekPredicates><SeekPredicateNew><SeekKeys><Prefix ScanType="EQ">
+             <RangeColumns><ColumnReference Column="a_id"/></RangeColumns>
+             <RangeExpressions><ScalarOperator ScalarString="[db].[dbo].[a].[id]"><Identifier/></ScalarOperator></RangeExpressions>
+            </Prefix></SeekKeys></SeekPredicateNew></SeekPredicates>
+            <Predicate><ScalarOperator ScalarString="[db].[dbo].[b].[x]=CONVERT_IMPLICIT(int,[@1],0)"><Compare/></ScalarOperator></Predicate>
+           </IndexScan>
+          </RelOp>
+         </NestedLoops>
+        </RelOp>
+       </QueryPlan>
+      </StmtSimple>
+     </Statements></Batch></BatchSequence>
+    </ShowPlanXML>
+    """
+
+    @Test func treeCostsAndRows() throws {
+        let plan = try PlanParser.showplanXML([Self.join])
+        #expect(plan.nodeCount == 3)
+        let root = plan.root
+        #expect(root.title == "Nested Loops (Inner Join)")
+        #expect(root.totalCost == 1.5)
+        #expect(root.ownCost == 0.2)
+        #expect(root.estimatedRows == 40)
+        #expect(root.children.map(\.title) == ["Table Scan", "Index Seek"])
+        let scan = root.children[0], seek = root.children[1]
+        #expect(scan.relation == "[dbo].[a] [a]" || scan.relation == "[dbo].[a]")
+        #expect(scan.ownCost == 1.1)
+        #expect(seek.index == "[ix_b_a]")
+        #expect(seek.relation == "[dbo].[b]")
+        // The scan is the costliest single operator.
+        #expect(plan.hotspots.first?.title == "Table Scan")
+        #expect(plan.raw.contains("RelOp"))
+        #expect(!plan.analyzed)
+    }
+
+    @Test func warningsAndDetails() throws {
+        let plan = try PlanParser.showplanXML([Self.join])
+        let scan = plan.root.children[0], seek = plan.root.children[1]
+        #expect(scan.warning == "Reads the whole table")
+        #expect(seek.warning == "No join predicate")
+        let predicate = seek.details.first { $0.label == "Predicate" }
+        #expect(predicate?.value.contains("CONVERT_IMPLICIT") == true)
+        #expect(seek.details.contains { $0.label == "Seek predicate" })
+        #expect(seek.details.contains { $0.label == "Estimated rebinds" && $0.value == "39" })
+        // Statement-level findings land on the root.
+        let warning = plan.root.warning ?? ""
+        #expect(warning.contains("Seek Plan affects the plan"))
+        #expect(warning.contains("Missing index suggested"))
+        #expect(plan.root.details.contains { $0.label == "Missing index" && $0.value.contains("impact 87.5%") })
+        #expect(plan.root.details.first?.label == "Statement")
+    }
+
+    @Test func spillAndStatistics() throws {
+        let xml = """
+        <ShowPlanXML xmlns="http://schemas.microsoft.com/sqlserver/2004/07/showplan"><BatchSequence><Batch><Statements>
+        <StmtSimple StatementText="select 1"><QueryPlan>
+         <RelOp NodeId="0" PhysicalOp="Sort" LogicalOp="Sort" EstimateRows="5" EstimateIO="0.01" EstimateCPU="0.02" EstimatedTotalSubtreeCost="0.5">
+          <Warnings><SpillToTempDb SpillLevel="1"/><ColumnsWithNoStatistics><ColumnReference Column="c1"/><ColumnReference Column="c2"/></ColumnsWithNoStatistics></Warnings>
+          <Sort><RelOp NodeId="1" PhysicalOp="Clustered Index Scan" LogicalOp="Clustered Index Scan" EstimateRows="5" EstimateIO="0.1" EstimateCPU="0.1" EstimatedTotalSubtreeCost="0.4">
+           <IndexScan><Object Schema="[dbo]" Table="[t]" Index="[pk]"/>
+            <RunTimeInformation><RunTimeCountersPerThread Thread="0" ActualRows="3"/><RunTimeCountersPerThread Thread="1" ActualRows="4"/></RunTimeInformation>
+           </IndexScan></RelOp></Sort>
+         </RelOp></QueryPlan></StmtSimple></Statements></Batch></BatchSequence></ShowPlanXML>
+        """
+        let plan = try PlanParser.showplanXML([xml])
+        #expect(plan.root.title == "Sort")
+        #expect(plan.root.warning?.contains("Spills to tempdb") == true)
+        #expect(plan.root.warning?.contains("No statistics on: c1 c2") == true)
+        #expect(plan.root.children[0].actualRows == 7)
+    }
+
+    @Test func severalStatementsShareABatchRoot() throws {
+        let one = """
+        <ShowPlanXML><BatchSequence><Batch><Statements>
+         <StmtSimple StatementText="select 1"><QueryPlan><RelOp NodeId="0" PhysicalOp="Constant Scan" LogicalOp="Constant Scan" EstimateRows="1" EstimatedTotalSubtreeCost="0.0000001"/></QueryPlan></StmtSimple>
+         <StmtSimple StatementText="select 2"><QueryPlan><RelOp NodeId="0" PhysicalOp="Constant Scan" LogicalOp="Constant Scan" EstimateRows="1" EstimatedTotalSubtreeCost="0.0000001"/></QueryPlan></StmtSimple>
+        </Statements></Batch></BatchSequence></ShowPlanXML>
+        """
+        let plan = try PlanParser.showplanXML([one])
+        #expect(plan.root.title == "Batch")
+        #expect(plan.root.children.count == 2)
+        let two = try PlanParser.showplanXML([one, Self.join])
+        #expect(two.root.children.count == 3)
+    }
+
+    @Test func parseThroughResultRows() throws {
+        let result = QueryResult(
+            columns: [ColumnInfo(name: "Plan", dataType: "xml", nullable: false, isPrimaryKey: false)],
+            rows: [[.text("\u{FEFF}" + Self.join)]], rowCount: 1)
+        let plan = try PlanParser.parse(result, format: .mssqlShowplanXML, analyzed: false)
+        #expect(plan.nodeCount == 3)
+    }
+
+    @Test func nonPlansAreErrors() {
+        #expect(throws: ExplainError.self) { try PlanParser.showplanXML([]) }
+        #expect(throws: ExplainError.self) { try PlanParser.showplanXML(["<not-xml"]) }
+        let setOnly = "<ShowPlanXML><BatchSequence><Batch><Statements><StmtSimple StatementText=\"SET x\" StatementType=\"SET\"/></Statements></Batch></BatchSequence></ShowPlanXML>"
+        #expect(throws: ExplainError.self) { try PlanParser.showplanXML([setOnly]) }
     }
 }

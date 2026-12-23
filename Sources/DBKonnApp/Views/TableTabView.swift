@@ -275,9 +275,9 @@ struct TableTabView: View {
             }
             if tab.isEditable {
                 Button {
-                    ImportCSVAction.run(session: session, into: tableInfo, ui: ui, model: model)
+                    ImportAction.run(session: session, into: tableInfo, ui: ui, model: model)
                 } label: { Image(systemName: "square.and.arrow.down") }
-                    .help("Import CSV into \(tab.name)…")
+                    .help("Import a file into \(tab.name)…")
             }
             ExportMenu(tab: .table(tab))
             Spacer()

@@ -89,6 +89,15 @@ public protocol DatabaseConnection: Actor {
     /// conformers that cannot stop early.
     func execute(sql: String, binds: [RowValue], maxRows: Int?) async throws -> QueryResult
 
+    /// Columns, indexes, outgoing foreign keys and check constraints of the
+    /// named tables, read in a handful of catalog queries instead of several
+    /// per table. `progress` is called with (done, total) as phases finish.
+    /// The default implementation loops over ``describeTable(schema:table:)``
+    /// and ``listForeignKeys(schema:table:)``; it knows nothing of checks.
+    func schemaStructure(
+        schema: String?, tables: [String], progress: @escaping @Sendable (Int, Int) async -> Void
+    ) async throws -> [TableStructure]
+
     /// The `CREATE …` text for a view, routine, or trigger.
     func objectDDL(schema: String?, name: String, kind: ObjectKind) async throws -> String
 
@@ -119,6 +128,26 @@ extension DatabaseConnection {
             result.rows = Array(result.rows.prefix(maxRows))
             result.rowCount = maxRows
             result.truncated = true
+        }
+        return result
+    }
+
+    public func schemaStructure(
+        schema: String?, tables: [String], progress: @escaping @Sendable (Int, Int) async -> Void
+    ) async throws -> [TableStructure] {
+        var result: [TableStructure] = []
+        for (i, name) in tables.enumerated() {
+            try Task.checkCancellation()
+            await progress(i, tables.count)
+            let details = try await describeTable(schema: schema, table: name)
+            let keys = try await listForeignKeys(schema: schema, table: name)
+            result.append(TableStructure(
+                name: name, columns: details.columns, indexes: details.indexes,
+                foreignKeys: keys.filter {
+                    // Both directions come back; another schema's same-named
+                    // table is not this one.
+                    $0.localTable == name && ($0.schema.isEmpty || schema == nil || $0.schema == schema)
+                }))
         }
         return result
     }
@@ -168,6 +197,48 @@ extension DatabaseConnection {
         case .float(let f): return Int64(f)
         default: throw DBKonnError.query("COUNT(*) returned \(cell)")
         }
+    }
+}
+
+/// A table's `CHECK` constraint.
+public struct CheckConstraintInfo: Sendable, Equatable, Codable {
+    public var name: String
+    /// The boolean expression, without the `CHECK` keyword.
+    public var expression: String
+
+    public init(name: String, expression: String) {
+        self.name = name
+        self.expression = expression
+    }
+}
+
+/// Everything ``DatabaseConnection/schemaStructure(schema:tables:progress:)``
+/// reads about one table.
+public struct TableStructure: Sendable, Equatable {
+    public var name: String
+    public var columns: [ColumnInfo]
+    public var indexes: [IndexInfo]
+    /// Only the keys this table owns (it is the child).
+    public var foreignKeys: [ForeignKeyInfo]
+    public var checks: [CheckConstraintInfo]
+    /// Names of indexes that exist because of a `UNIQUE` constraint. Only
+    /// engines that tell constraints from unique indexes fill this in.
+    public var uniqueConstraints: Set<String>
+    /// Columns whose default is the next value of a sequence the column owns
+    /// (Postgres `serial`). `nil` when the engine did not say.
+    public var serialColumns: Set<String>?
+
+    public init(
+        name: String, columns: [ColumnInfo], indexes: [IndexInfo] = [], foreignKeys: [ForeignKeyInfo] = [],
+        checks: [CheckConstraintInfo] = [], uniqueConstraints: Set<String> = [], serialColumns: Set<String>? = nil
+    ) {
+        self.name = name
+        self.columns = columns
+        self.indexes = indexes
+        self.foreignKeys = foreignKeys
+        self.checks = checks
+        self.uniqueConstraints = uniqueConstraints
+        self.serialColumns = serialColumns
     }
 }
 

@@ -9,6 +9,7 @@ public enum PlanParser {
         case .mysqlJSON: return try mysqlJSON(text(of: result))
         case .mysqlTree: return try mysqlTree(text(of: result), analyzed: analyzed)
         case .sqliteQueryPlan: return try sqlite(result)
+        case .mssqlShowplanXML: return try showplanXML(result.rows.compactMap { $0.first?.displayText })
         }
     }
 

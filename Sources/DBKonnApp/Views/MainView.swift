@@ -54,8 +54,8 @@ struct MainView: View {
         .sheet(item: $ui.backupMode) { mode in
             if let session = model.activeSession { BackupSheet(mode: mode, session: session) }
         }
-        .sheet(item: $ui.importingCSV) { request in
-            if let session = model.activeSession { CSVImportSheet(request: request, session: session) }
+        .sheet(item: $ui.importing) { request in
+            if let session = model.activeSession { ImportWizardSheet(request: request, session: session) }
         }
         .sheet(isPresented: Binding(get: { ui.ddl != nil }, set: { if !$0 { ui.ddl = nil } })) {
             if let ddl = ui.ddl { DDLSheet(title: ddl.title, text: ddl.text) }
