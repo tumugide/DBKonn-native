@@ -56,6 +56,14 @@ public enum StatementClassifier {
         return !harmlessKeywords.contains(leading)
     }
 
+    /// `COMMIT`, `ROLLBACK` (also to a savepoint) and their synonyms. They
+    /// resolve no names, and must get through even when the schema to
+    /// resolve names in could not be selected.
+    public static func endsTransaction(_ sql: String) -> Bool {
+        let leading = stripLeadingNoise(sql).prefix { $0.isLetter }.lowercased()
+        return ["commit", "rollback", "end", "abort"].contains(leading)
+    }
+
     public static func statementReturnsRows(_ sql: String) -> Bool {
         let lower = String(stripLeadingNoise(sql)).lowercased()
         let leading = String(lower.prefix(while: { $0.isLetter || $0.isNumber || $0 == "_" }))

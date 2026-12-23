@@ -2,7 +2,8 @@ import DBKonnCore
 import Foundation
 
 /// The SQL editor's safety limits: how long a statement may run and how many
-/// rows of a result are kept. Stored in UserDefaults; `0` means no limit.
+/// rows of a result are kept. Changed in the Settings window, stored in
+/// UserDefaults, and read at the start of each run; `0` means no limit.
 public enum QueryLimits {
     public static let timeoutKey = "dbkonn.queryTimeoutSeconds"
     public static let rowCapKey = "dbkonn.queryRowCap"
@@ -26,8 +27,16 @@ public enum QueryLimits {
         return value
     }
 
+    /// `choices` for a picker, with `current` added when it is not one of them
+    /// (set with `defaults write`, say) so the picker can still show it. No
+    /// limit stays last.
+    public static func options(_ choices: [Int], including current: Int) -> [Int] {
+        guard !choices.contains(current) else { return choices }
+        return (choices + [current]).sorted { ($0 == 0 ? Int.max : $0) < ($1 == 0 ? Int.max : $1) }
+    }
+
     public static func timeoutMessage(seconds: Int) -> String {
-        "Query timed out after \(seconds)s and was cancelled. Raise the timeout in the Limits menu if it needs longer."
+        "Query timed out after \(seconds)s and was cancelled. Raise the timeout in Settings (⌘,) if it needs longer."
     }
 
     public static func label(seconds: Int) -> String {

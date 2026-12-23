@@ -16,6 +16,7 @@ struct DBKonnApp: App {
     var body: some Scene {
         WindowGroup("DBKonn") {
             MainView()
+                .background(MainWindowReader { delegate.mainWindow = $0 })
                 .environment(model)
                 .environment(ui)
                 .environment(\.theme, Theme.named(model.themeID))
@@ -41,7 +42,34 @@ struct DBKonnApp: App {
             UpdaterCommands(updater: updater)
             #endif
         }
+
+        Settings {
+            SettingsView()
+                .tint(Theme.named(model.themeID).accent)
+                .preferredColorScheme(Theme.named(model.themeID).isDark ? .dark : .light)
+        }
     }
+}
+
+/// Reports the window it is placed in.
+private struct MainWindowReader: NSViewRepresentable {
+    let found: @MainActor (NSWindow) -> Void
+
+    final class Probe: NSView {
+        var found: (@MainActor (NSWindow) -> Void)?
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if let window { found?(window) }
+        }
+    }
+
+    func makeNSView(context: Context) -> Probe {
+        let probe = Probe()
+        probe.found = found
+        return probe
+    }
+
+    func updateNSView(_ probe: Probe, context: Context) {}
 }
 
 /// Window-level presentation state that is not part of the data model.
@@ -59,6 +87,9 @@ final class UIState {
     var searchFocusRequest = 0
     var showingHistory = false
     var showingQuickOpen = false
+    /// Chosen in ⌘P, run once its sheet is gone: SwiftUI can drop a sheet
+    /// that is asked for while another is still closing.
+    @ObservationIgnored var actionAfterQuickOpen: AppAction?
     var showingSchemaDiff = false
     var showingERDiagram = false
     var showingCreateDatabase = false
@@ -116,6 +147,8 @@ enum HostKeyPrompt {
 
 final class AppDelegate: NSObject, NSApplicationDelegate {
     @MainActor var model: AppModel?
+    /// The window with the tabs, as opposed to Settings or About.
+    @MainActor weak var mainWindow: NSWindow?
     private var keyMonitor: Any?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
@@ -131,6 +164,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                   event.charactersIgnoringModifiers == "w"
             else { return event }
             let closedTab = MainActor.assumeIsolated { () -> Bool in
+                // In Settings and other windows ⌘W closes that window.
+                guard let window = NSApp.keyWindow, let main = self?.mainWindow,
+                      window === main || window.sheetParent === main
+                else { return false }
                 guard let session = self?.model?.activeSession, let tab = session.activeTabID else { return false }
                 session.closeTab(tab)
                 return true

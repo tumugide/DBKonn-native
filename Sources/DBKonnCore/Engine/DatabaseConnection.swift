@@ -113,11 +113,34 @@ public protocol DatabaseConnection: Actor {
 
     /// Roll back any open transaction and release the connection.
     func close() async
+
+    /// Run `sql` (`SET search_path …`, `USE …`) to make `schema` the one
+    /// unqualified names resolve in, for as long as this connection lives. A
+    /// connection that replaces its session restores the setting before
+    /// anything else runs on the new one, and puts it back when a rollback
+    /// reverts it. The person's own later `SET search_path` / `USE` replaces it.
+    ///
+    /// When this throws, statements fail rather than run in another schema,
+    /// until a context can be set.
+    ///
+    /// The default implementation only runs `sql`: a single physical session
+    /// has nothing to restore.
+    func setSessionContext(_ sql: String, schema: String) async throws
+
+    /// The context the next statement runs in, or `nil` while it is the one
+    /// the server started the session with (or is not tracked).
+    var sessionContext: SessionContext? { get }
 }
 
 // MARK: - Shared behaviour
 
 extension DatabaseConnection {
+    public func setSessionContext(_ sql: String, schema: String) async throws {
+        _ = try await execute(sql: sql, binds: [])
+    }
+
+    public var sessionContext: SessionContext? { nil }
+
     public func execute(sql: String) async throws -> QueryResult {
         try await execute(sql: sql, binds: [])
     }

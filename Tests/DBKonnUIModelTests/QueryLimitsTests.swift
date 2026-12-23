@@ -33,6 +33,23 @@ struct QueryLimitsTests {
         #expect(QueryLimits.capped(Self.result(50), cap: 0).result.rows.count == 50)
     }
 
+    @Test("defaults keys and values stay put, so saved choices survive")
+    func storage() {
+        #expect(QueryLimits.timeoutKey == "dbkonn.queryTimeoutSeconds" && QueryLimits.defaultTimeoutSeconds == 60)
+        #expect(QueryLimits.rowCapKey == "dbkonn.queryRowCap" && QueryLimits.defaultRowCap == 10_000)
+    }
+
+    @Test("a picker can show a value outside the choices, with no limit last")
+    func options() {
+        #expect(QueryLimits.options(QueryLimits.timeoutChoices, including: 60) == QueryLimits.timeoutChoices)
+        #expect(QueryLimits.options(QueryLimits.timeoutChoices, including: 45) == [15, 30, 45, 60, 300, 900, 0])
+    }
+
+    @Test("the timeout message points to Settings")
+    func messagePointsToSettings() {
+        #expect(QueryLimits.timeoutMessage(seconds: 5).contains("Settings"))
+    }
+
     @Test("a statement past the deadline is cancelled with a clear message")
     func timeout() async {
         do {

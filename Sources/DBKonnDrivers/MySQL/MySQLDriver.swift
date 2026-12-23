@@ -182,6 +182,10 @@ public actor MySQLDriver: DatabaseConnection {
         if let error = error as? MySQLError {
             switch error {
             case .closed: return .connectionLost()
+            // Shutdown, KILL (MariaDB, MySQL) and the idle timeout: the
+            // server says so and then closes the session.
+            case .server(let packet) where [1053, 1927, 3169, 4031].contains(packet.errorCode.rawValue):
+                return .connectionLost(packet.errorMessage)
             case .server(let packet): return .query("\(packet.errorMessage) (MySQL \(packet.errorCode.rawValue))")
             default: return .driver(error.message)
             }
@@ -189,6 +193,9 @@ public actor MySQLDriver: DatabaseConnection {
         if error is ChannelError || error is IOError {
             return .connectionLost("\(error)")
         }
+        // How a killed session ends over TLS: the socket closes without the
+        // TLS goodbye.
+        if let error = error as? NIOSSLError, case .uncleanShutdown = error { return .connectionLost() }
         return .driver(String(describing: error))
     }
 

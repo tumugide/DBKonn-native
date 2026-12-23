@@ -10,7 +10,8 @@ struct QueryTabView: View {
     @Environment(\.theme) private var theme
     @ViewState private var gridSelection = IndexSet()
     @ViewState private var savingName: String?
-    @ViewState private var limitsVersion = 0
+    /// Observed so the footer follows a change made in Settings.
+    @AppStorage(QueryLimits.rowCapKey) private var rowCap = QueryLimits.defaultRowCap
 
     var body: some View {
         @Bindable var tab = tab
@@ -54,81 +55,106 @@ struct QueryTabView: View {
     }
 
     private var toolbar: some View {
-        HStack(spacing: 10) {
-            Button {
-                tab.runAtCaret()
-            } label: {
-                Label(tab.selection.length > 0 ? "Run Selection" : "Run Statement", systemImage: "play.fill")
-            }
-            .disabled(tab.running)
-            .help("⌘⏎ — the selection, or the statement under the caret")
-            Button { tab.run(.all) } label: { Label("Run All", systemImage: "forward.fill") }
-                .disabled(tab.running)
-                .help("⇧⌘⏎")
-            Button { tab.cancel() } label: { Label("Stop", systemImage: "stop.fill") }
-                .disabled(!tab.running)
-                .help("⌘.")
-            ProgressView().controlSize(.small).tint(theme.accent)
-                .opacity(tab.running || tab.explaining ? 1 : 0)
-            QueryContextPicker(session: session)
-            Spacer()
-            Button { ExplainAction.run(tab, analyze: false) } label: {
-                Label("Explain", systemImage: "point.3.connected.trianglepath.dotted")
-            }
-            .disabled(tab.running || tab.explaining || !tab.canExplain)
-            .help(tab.canExplain
-                ? "⌘E — the execution plan of the statement under the caret (⌥⌘E to analyze)"
-                : "Execution plans are not supported for \(session.engine.uiName) yet")
-            ThemedMenu {
-                Section("Timeout") {
-                    ForEach(QueryLimits.timeoutChoices, id: \.self) { seconds in
-                        Button {
-                            QueryLimits.timeoutSeconds = seconds
-                            limitsVersion += 1
-                        } label: {
-                            Text((QueryLimits.timeoutSeconds == seconds ? "✓ " : "") + QueryLimits.label(seconds: seconds))
-                        }
-                    }
-                }
-                Section("Row cap") {
-                    ForEach(QueryLimits.rowCapChoices, id: \.self) { rows in
-                        Button {
-                            QueryLimits.rowCap = rows
-                            limitsVersion += 1
-                        } label: {
-                            Text((QueryLimits.rowCap == rows ? "✓ " : "") + QueryLimits.label(rows: rows))
-                        }
-                    }
-                }
-            } label: { Label("Limits", systemImage: "gauge.with.dots.needle.33percent") }
-                .id(limitsVersion)
-            ExportMenu(tab: .query(tab))
-            ThemedMenu {
-                let saved = model.savedQueries.filter { $0.connId == session.config.id }
-                if saved.isEmpty { Text("No saved queries") }
-                ForEach(saved) { query in
-                    Button(query.name) { tab.sql = query.sql }
-                }
-                if !saved.isEmpty {
-                    Divider()
-                    Menu("Delete") {
-                        ForEach(saved) { query in
-                            Button(query.name) { Task { await model.deleteSavedQuery(query) } }
-                        }
-                    }
-                }
-            } label: { Label("Saved", systemImage: "bookmark") }
-            Button { savingName = "" } label: { Label("Save", systemImage: "square.and.arrow.down") }
-                .disabled(tab.sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+        // The database picker and Run keep their names in a narrow pane; the
+        // rest fall back to icons.
+        ViewThatFits(in: .horizontal) {
+            toolbarRow.labelStyle(.titleAndIcon)
+            toolbarRow.labelStyle(.iconOnly)
         }
         .buttonStyle(.borderless)
         .foregroundStyle(theme.textPrimary)
         .tint(theme.accent)
-        .labelStyle(.titleAndIcon)
         .font(theme.uiFont(11))
         .padding(.horizontal, 10)
         .frame(height: 30)
         .background(theme.bgSurface)
+    }
+
+    private var toolbarRow: some View {
+        HStack(spacing: 12) {
+            runControl.labelStyle(.titleAndIcon)
+            explainControl
+            QueryContextPicker(session: session)
+            // Last on this side, so appearing moves nothing else.
+            if tab.running || tab.explaining {
+                ProgressView().controlSize(.small).tint(theme.accent)
+            }
+            if tab.running {
+                Button { tab.cancel() } label: { Label("Stop", systemImage: "stop.fill") }
+                    .help("Stop the query (\(AppAction.stop.shortcutLabel))")
+            }
+            Spacer(minLength: 0)
+            ExportMenu(tab: .query(tab))
+            savedMenu
+        }
+    }
+
+    /// Run, with Run All behind the chevron.
+    private var runControl: some View {
+        let what = tab.selection.length > 0 ? "Run Selection" : "Run Statement"
+        return HStack(spacing: 6) {
+            Button { tab.runAtCaret() } label: {
+                Label("Run", systemImage: "play.fill").fontWeight(.semibold)
+            }
+            .help(tab.selection.length > 0
+                ? "Run the selection (\(AppAction.runStatement.shortcutLabel))"
+                : "Run the statement under the caret, or the selection (\(AppAction.runStatement.shortcutLabel))")
+            .accessibilityLabel(what)
+            ThemedMenu {
+                Button(what) { tab.runAtCaret() }
+                Button("Run All") { tab.run(.all) }
+            } label: { EmptyView() }
+                .help("Run All (\(AppAction.runAll.shortcutLabel))")
+                .accessibilityLabel("More ways to run")
+        }
+        .foregroundStyle(theme.accent)
+        .padding(.horizontal, 7).padding(.vertical, 3)
+        .background(theme.accent.opacity(0.14), in: RoundedRectangle(cornerRadius: 5))
+        .opacity(tab.running ? 0.5 : 1)
+        .disabled(tab.running)
+    }
+
+    /// Explain, with Explain Analyze behind the chevron where the engine has it.
+    private var explainControl: some View {
+        HStack(spacing: 4) {
+            Button { ExplainAction.run(tab, analyze: false) } label: {
+                Label("Explain", systemImage: AppAction.explain.symbol)
+            }
+            .help(tab.canExplain
+                ? "The execution plan of the statement under the caret (\(AppAction.explain.shortcutLabel))"
+                : "Execution plans are not supported for \(session.engine.uiName) yet")
+            if ExplainRequest.supportsAnalyze(session.engine) {
+                ThemedMenu {
+                    Button("Explain") { ExplainAction.run(tab, analyze: false) }
+                    Button("Explain Analyze…") { ExplainAction.run(tab, analyze: true) }
+                } label: { EmptyView() }
+                    .help("Explain Analyze runs the statement to measure it (\(AppAction.explainAnalyze.shortcutLabel))")
+                    .accessibilityLabel("More ways to explain")
+            }
+        }
+        .disabled(tab.running || tab.explaining || !tab.canExplain)
+    }
+
+    private var savedMenu: some View {
+        ThemedMenu {
+            let saved = model.savedQueries.filter { $0.connId == session.config.id }
+            Button("Save Query…") { savingName = "" }
+                .disabled(tab.sql.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            Divider()
+            if saved.isEmpty { Text("No saved queries") }
+            ForEach(saved) { query in
+                Button(query.name) { tab.sql = query.sql }
+            }
+            if !saved.isEmpty {
+                Divider()
+                Menu("Delete") {
+                    ForEach(saved) { query in
+                        Button(query.name) { Task { await model.deleteSavedQuery(query) } }
+                    }
+                }
+            }
+        } label: { Label("Saved", systemImage: "bookmark") }
+            .help("Save this query, or open a saved one")
     }
 
     @ViewBuilder
@@ -231,10 +257,10 @@ struct QueryTabView: View {
             .buttonStyle(.borderless).foregroundStyle(theme.accent)
             .disabled(tab.running)
             .help(tab.pagesAreOrdered(outcome)
-                ? "Fetch the next \(ResultPaging.pageSize(rowCap: QueryLimits.rowCap).formatted()) rows and append them."
+                ? "Fetch the next \(ResultPaging.pageSize(rowCap: rowCap).formatted()) rows and append them."
                 : "Fetch the next rows with OFFSET paging. Without an ORDER BY the server may return rows in a different order between pages; add one for stable pages.")
             if tab.loadingMore { ProgressView().controlSize(.mini) }
-        } else if let next = QueryLimits.nextRowCap(after: QueryLimits.rowCap) {
+        } else if let next = QueryLimits.nextRowCap(after: rowCap) {
             Button {
                 tab.raiseCapAndRerun(outcome)
             } label: {
@@ -246,7 +272,9 @@ struct QueryTabView: View {
         } else if outcome.result?.rows.count ?? 0 >= ResultPaging.maxLoadedRows {
             Text("Limit reached — narrow the query or use Export.")
         } else {
-            Text("Raise the row cap in Limits and re-run to see more.")
+            Text("Raise the row cap in Settings and re-run to see more.")
+            SettingsLink { Text("Settings…") }
+                .buttonStyle(.borderless).foregroundStyle(theme.accent)
         }
     }
 

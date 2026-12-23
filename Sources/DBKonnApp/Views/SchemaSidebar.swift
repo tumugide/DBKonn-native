@@ -85,10 +85,10 @@ struct SchemaSidebar: View {
                 Button { ui.showingERDiagram = true } label: {
                     Image(systemName: "point.3.connected.trianglepath.dotted")
                 }
-                .help("ER diagram (⌥⇧⌘D)")
+                .help("ER diagram (\(AppAction.erDiagram.shortcutLabel))")
                 .accessibilityLabel("ER diagram")
                 Button { ui.showingSchemaDiff = true } label: { Image(systemName: "arrow.left.arrow.right.square") }
-                    .help("Compare schemas (⌥⇧⌘C)")
+                    .help("Compare schemas (\(AppAction.compareSchemas.shortcutLabel))")
                     .accessibilityLabel("Compare schemas")
                 Button { session.newQueryTab() } label: { Image(systemName: "square.and.pencil") }
                     .help("New query (⌘T)")

@@ -11,15 +11,20 @@ public struct StatementOutcome: Identifiable, Sendable {
     /// Non-nil when more rows exist than ``result`` holds (the row cap
     /// stopped the fetch): the number of rows kept.
     public let truncatedFrom: Int?
+    /// The schema or database setting it ran under, when one was in effect:
+    /// more rows may only come from the same place.
+    let context: String?
 
     public init(
-        id: UUID = UUID(), sql: String, result: QueryResult?, error: String?, truncatedFrom: Int? = nil
+        id: UUID = UUID(), sql: String, result: QueryResult?, error: String?, truncatedFrom: Int? = nil,
+        context: String? = nil
     ) {
         self.id = id
         self.sql = sql
         self.result = result
         self.error = error
         self.truncatedFrom = truncatedFrom
+        self.context = context
     }
 
     public var summary: String {
@@ -153,11 +158,17 @@ public final class QueryTab: Identifiable {
                     return
                 }
             }
-            await session.applyQueryContext()
+            var contextApplied = false
             for statement in statements {
                 if Task.isCancelled { break }
                 let outcome: StatementOutcome
                 do {
+                    // A leading ROLLBACK must get through first: an aborted
+                    // transaction refuses the context statement too.
+                    if !contextApplied, !StatementClassifier.endsTransaction(statement) {
+                        try await session.applyQueryContext()
+                        contextApplied = true
+                    }
                     let raw: QueryResult
                     if timeout > 0 {
                         raw = try await Deadline.run(
@@ -167,7 +178,9 @@ public final class QueryTab: Identifiable {
                         raw = try await connection.execute(sql: statement, binds: [], maxRows: maxRows)
                     }
                     let (result, total) = QueryLimits.capped(raw, cap: rowCap)
-                    outcome = StatementOutcome(sql: statement, result: result, error: nil, truncatedFrom: total)
+                    outcome = StatementOutcome(
+                        sql: statement, result: result, error: nil, truncatedFrom: total,
+                        context: await connection.sessionContext?.value)
                 } catch let error as QueryTimedOut {
                     outcome = StatementOutcome(
                         sql: statement, result: nil, error: QueryLimits.timeoutMessage(seconds: error.seconds))
@@ -228,10 +241,14 @@ public final class QueryTab: Identifiable {
         loadingMore = true
         session.setStatus("Loading more rows…")
         task = Task { [weak self] in
-            await session.applyQueryContext()
             var message: String?
             var page: QueryResult?
             do {
+                try await session.applyQueryContext()
+                guard await connection.sessionContext?.value == outcome.context else {
+                    throw DBKonnError.unsupported(
+                        "The schema changed since this query ran, so more rows could come from another table. Run the query again.")
+                }
                 // `size + 1` rows were asked for: the extra one only says more follow.
                 if timeout > 0 {
                     page = try await Deadline.run(
@@ -265,7 +282,7 @@ public final class QueryTab: Identifiable {
             merged.truncated = more
             outcomes[index] = StatementOutcome(
                 id: outcome.id, sql: outcome.sql, result: merged, error: nil,
-                truncatedFrom: more ? merged.rows.count : nil)
+                truncatedFrom: more ? merged.rows.count : nil, context: outcome.context)
             session.setStatus("Loaded \(merged.rows.count.formatted()) rows")
         }
     }
@@ -354,7 +371,15 @@ public final class QueryTab: Identifiable {
                     return
                 }
             }
-            await session.applyQueryContext()
+            do {
+                try await session.applyQueryContext()
+            } catch {
+                session.setStatus("Explain failed")
+                self?.finishExplain(ExplainOutcome(
+                    sql: statement, engine: engine, analyze: request.executes, plan: nil,
+                    error: error.userMessage, elapsedMs: 0, note: nil))
+                return
+            }
 
             var rollback = false
             var note: String?

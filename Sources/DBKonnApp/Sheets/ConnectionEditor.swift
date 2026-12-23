@@ -21,11 +21,16 @@ struct ConnectionEditor: View {
     @ViewState private var url = ""
     @ViewState private var testResult: (ok: Bool, message: String)?
     @ViewState private var busy = false
+    /// Follows `productionHint` once typing pauses, so the form does not jump
+    /// while "product" passes through "prod".
+    @ViewState private var shownHint: ProductionHint?
+    @ViewState private var hintDismissed = false
 
     init(original: ConnectionConfig) {
         self.original = original
         _config = ViewState(wrappedValue: original)
         _useSSH = ViewState(wrappedValue: original.ssh != nil)
+        _shownHint = ViewState(wrappedValue: ProductionHint.detect(original))
     }
 
     private var isNew: Bool { original.id.isEmpty }
@@ -42,6 +47,9 @@ struct ConnectionEditor: View {
                     colorPicker
                     Toggle("Production: ask before changing data", isOn: $config.confirmWrites)
                         .help("Shows a red banner and asks before queries or saved edits that change data or schema.")
+                    if let shownHint, !config.confirmWrites, !hintDismissed {
+                        productionHintRow(shownHint)
+                    }
                 }
                 Section("From a URL") {
                     HStack {
@@ -86,6 +94,17 @@ struct ConnectionEditor: View {
             .padding(16)
         }
         .frame(width: 540, height: 640)
+        .task(id: productionHint) {
+            guard shownHint != productionHint else { return }
+            do { try await Task.sleep(for: .milliseconds(400)) } catch { return }
+            shownHint = productionHint
+        }
+    }
+
+    private var productionHint: ProductionHint? {
+        var current = config
+        if !useSSH { current.ssh = nil }
+        return ProductionHint.detect(current)
     }
 
     // MARK: - Sections
@@ -126,6 +145,26 @@ struct ConnectionEditor: View {
                     .overlay(Circle().stroke(Color.primary, lineWidth: config.color == hex ? 2 : 0))
                     .onTapGesture { config.color = config.color == hex ? nil : hex }
             }
+        }
+    }
+
+    private func productionHintRow(_ hint: ProductionHint) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: "info.circle")
+                .foregroundStyle(theme.accent)
+                .accessibilityHidden(true)
+            Text(hint.message)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
+            Button("Turn On") { config.confirmWrites = true }
+                .controlSize(.small)
+                .accessibilityLabel("Turn on asking before changing data")
+            Button { hintDismissed = true } label: { Image(systemName: "xmark") }
+                .buttonStyle(.borderless)
+                .controlSize(.small)
+                .help("Dismiss this suggestion")
+                .accessibilityLabel("Dismiss production suggestion")
         }
     }
 

@@ -44,6 +44,9 @@ extension ConnectionSession {
                 detail: "Run every statement in \(url.lastPathComponent). It can change or delete data.",
                 action: "Run Script")
         else { return nil }
+        // A schema picked but not used yet: the script's unqualified names
+        // must land there, not in the server's default.
+        try await applyQueryContext()
         let connection = self.connection
         let result = try await ImportRunner.runScript(
             url: url, encoding: encoding, stopOnError: stopOnError, on: connection, progress: progress)

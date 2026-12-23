@@ -69,38 +69,86 @@ public enum QueryContext {
     public static func offersSchemas(_ engine: DbEngine) -> Bool { engine != .sqlite }
 }
 
-/// Remembers which context statement each live connection last received, so
-/// it runs once per change rather than before every query — and a `SET
-/// search_path` the user typed themselves is not overwritten on every run.
-@MainActor
-enum QueryContextTracker {
-    private static var applied: [ObjectIdentifier: String] = [:]
-
-    static func needsApply(connection: any DatabaseConnection, statement: String, baseline: String?) -> Bool {
-        (applied[ObjectIdentifier(connection as AnyObject)] ?? baseline) != statement
-    }
-
-    static func record(connection: any DatabaseConnection, statement: String) {
-        applied[ObjectIdentifier(connection as AnyObject)] = statement
-    }
+/// What a session knows about the schema its connection resolves names in.
+/// The connection itself keeps the setting across reconnects and rollbacks.
+enum QueryContextState: Equatable {
+    /// Nothing was set: the server's default for a new session.
+    case untouched
+    /// The picker and the connection agree on this schema.
+    case settled(String)
+    /// The connection is somewhere the picker cannot show, or refused the
+    /// picker's schema: set it again before the next query.
+    case unsettled
 }
 
 extension ConnectionSession {
+    /// A fresh connection starts in the default schema (MySQL: the
+    /// configured database), so that is what needs no statement.
+    private var baselineSchema: String? {
+        engine == .mysql ? config.database : TableQueryBuilder.defaultSchema(for: engine)
+    }
+
     /// Make the chosen schema the one this connection's queries resolve in.
-    /// Cheap when nothing changed. Failures are ignored: the statement may be
-    /// refused inside an aborted transaction, and a query should still run.
-    func applyQueryContext() async {
-        guard let statement = QueryContext.contextStatement(engine: engine, schema: selectedSchema) else { return }
-        let connection = self.connection
-        // A fresh connection starts in the default schema (MySQL: the
-        // configured database), so that is what needs no statement.
-        let baseline = QueryContext.contextStatement(
-            engine: engine, schema: engine == .mysql ? config.database : TableQueryBuilder.defaultSchema(for: engine))
-        guard QueryContextTracker.needsApply(connection: connection, statement: statement, baseline: baseline)
+    /// Sent once per change, so a `SET search_path` the person typed is not
+    /// overwritten on every run.
+    ///
+    /// - Throws: when the schema cannot be selected. A query must not run
+    ///   then: it could reach a same-named table in another schema.
+    func applyQueryContext() async throws {
+        guard let schema = selectedSchema,
+            let statement = QueryContext.contextStatement(engine: engine, schema: schema)
         else { return }
-        if (try? await connection.execute(sql: statement)) != nil {
-            QueryContextTracker.record(connection: connection, statement: statement)
+        switch queryContextState {
+        case .untouched where schema == baselineSchema: return
+        case .settled(schema): return
+        default: break
         }
+        let connection = self.connection
+        do {
+            try await connection.setSessionContext(statement, schema: schema)
+            if connection === self.connection { queryContextState = .settled(schema) }
+        } catch {
+            if connection === self.connection { queryContextState = .unsettled }
+            throw error
+        }
+    }
+
+    /// Let the picker follow a `SET search_path` or `USE` the person ran (or
+    /// a rollback of one), so it never names a schema not in effect.
+    func followSessionContext() async {
+        let connection = self.connection
+        guard QueryContext.schemaEffect(engine) == .resolvesNames,
+            let context = await connection.sessionContext, connection === self.connection
+        else { return }
+        let settled: String?
+        switch queryContextState {
+        case .untouched: settled = baselineSchema
+        case .settled(let schema): settled = schema
+        case .unsettled: return
+        }
+        // Another schema was picked meanwhile; the next query applies it.
+        guard selectedSchema == settled else { return }
+        guard let current = context.schemas.first else {
+            // An empty path (a pg_dump script leaves one) or schemas that do
+            // not exist: nothing to show, so go back to the picker's.
+            queryContextState = .unsettled
+            return
+        }
+        // MySQL may report the name in another case than it lists it in.
+        let name = schemas.first { $0.name == current }?.name
+            ?? (engine == .mysql ? schemas.first { $0.name.caseInsensitiveCompare(current) == .orderedSame }?.name : nil)
+            ?? current
+        queryContextState = .settled(name)
+        if selectedSchema != name { selectedSchema = name }
+    }
+
+    /// While a schema could not be restored, the connection refuses every
+    /// statement, the grids' included. A new choice in the picker lifts that
+    /// at once instead of at the next query.
+    func replaceFailedQueryContext() async {
+        guard await connection.sessionContext?.isPending == true else { return }
+        // Still refused: the next statement reports it.
+        try? await applyQueryContext()
     }
 
     /// Switch database without losing the editors: ``switchDatabase(_:)``

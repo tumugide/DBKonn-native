@@ -6,6 +6,9 @@ struct MainView: View {
     @Environment(AppModel.self) private var model
     @Environment(UIState.self) private var ui
     @Environment(\.theme) private var theme
+    @Environment(\.openSettings) private var openSettings
+
+    private var actions: AppActions { AppActions(model: model, ui: ui, openSettings: { openSettings() }) }
 
     var body: some View {
         @Bindable var ui = ui
@@ -47,8 +50,8 @@ struct MainView: View {
         .sheet(isPresented: $ui.showingERDiagram) {
             if let session = model.activeSession { ERDiagramSheet(session: session) }
         }
-        .sheet(isPresented: $ui.showingQuickOpen) {
-            if let session = model.activeSession { QuickOpenSheet(session: session) }
+        .sheet(isPresented: $ui.showingQuickOpen, onDismiss: runChosenAction) {
+            QuickOpenSheet(session: model.activeSession, actions: actions.quickActions)
         }
         .sheet(isPresented: $ui.showingCreateDatabase) { CreateDatabaseSheet() }
         .sheet(item: $ui.backupMode) { mode in
@@ -94,6 +97,12 @@ struct MainView: View {
         } message: { prompt in
             Text("\(prompt.message) Save them before continuing, or discard them?")
         }
+    }
+
+    private func runChosenAction() {
+        guard let action = ui.actionAfterQuickOpen else { return }
+        ui.actionAfterQuickOpen = nil
+        actions.perform(action)
     }
 }
 

@@ -13,8 +13,16 @@ public final class ConnectionSession: Identifiable {
     public private(set) var databases: [String] = []
     public private(set) var schemas: [SchemaInfo] = []
     public var selectedSchema: String? {
-        didSet { if oldValue != selectedSchema { Task { await refreshTables() } } }
+        didSet {
+            guard oldValue != selectedSchema else { return }
+            Task {
+                await replaceFailedQueryContext()
+                await refreshTables()
+            }
+        }
     }
+    /// How ``selectedSchema`` relates to the connection's own setting.
+    @ObservationIgnored var queryContextState = QueryContextState.untouched
     public private(set) var tables: [TableInfo] = []
     public private(set) var loadingSchema = false
     public private(set) var schemaError: String?
@@ -136,9 +144,7 @@ public final class ConnectionSession: Identifiable {
         do {
             cancelAll()
             let connection = try await app.reconnect(self, database: name)
-            generation += 1
-            self.connection = connection
-            config.database = name
+            replaceConnection(connection, database: name)
             tabs.removeAll()
             activeTabID = nil
             selectedSchema = nil
@@ -148,6 +154,14 @@ public final class ConnectionSession: Identifiable {
         } catch {
             app.alert = "Could not switch to \(name):\n\(error.userMessage)"
         }
+    }
+
+    /// Use a connection to another database, which starts in its defaults.
+    func replaceConnection(_ connection: any DatabaseConnection, database: String) {
+        generation += 1
+        self.connection = connection
+        queryContextState = .untouched
+        config.database = database
     }
 
     /// - Throws: `CancellationError` when the connection is marked as
@@ -242,6 +256,7 @@ public final class ConnectionSession: Identifiable {
 
     func syncTransactionState() async {
         isInTransaction = await connection.isInTransaction
+        await followSessionContext()
     }
 
     // MARK: - Objects

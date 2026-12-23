@@ -226,6 +226,11 @@ public actor PostgresDriver: DatabaseConnection {
         guard let psql = error as? PSQLError else { return .driver(String(describing: error)) }
         if let info = psql.serverInfo {
             if info[.sqlState] == "57014" { return .query("Query cancelled") }
+            // Terminated by an administrator, a crash or a shutdown: the
+            // server says so and then closes the session.
+            if ["57P01", "57P02", "57P05", "25P03"].contains(info[.sqlState]) {
+                return .connectionLost(serverMessage(info))
+            }
             return .query(serverMessage(info))
         }
         switch psql.code {
